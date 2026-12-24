@@ -38,8 +38,13 @@ impl Volume {
     /// How precisely the file system stores times, in milliseconds.
     /// Anything not known to be precise is treated like FAT with its two-second steps.
     pub fn time_step_ms(&self) -> i64 {
-        const PRECISE: &[&str] = &["ntfs", "ntfs3", "refs", "exfat", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "overlay"];
-        if self.media != Media::Network && PRECISE.contains(&self.fs.to_lowercase().as_str()) { 20 } else { 2000 }
+        const PRECISE: &[&str] = &["ntfs", "ntfs3", "refs", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "overlay"];
+        match self.fs.to_lowercase().as_str() {
+            _ if self.media == Media::Network => 2000,
+            fs if PRECISE.contains(&fs) => 1,
+            "exfat" => 20,
+            _ => 2000,
+        }
     }
 
     /// Are "Photo.jpg" and "photo.jpg" the same file on this disk?

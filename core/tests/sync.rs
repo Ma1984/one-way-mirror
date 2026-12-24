@@ -336,7 +336,7 @@ mod unix {
         put(&e.dst, "secret/y", b"1", T);
         fs::set_permissions(e.src.join("secret"), fs::Permissions::from_mode(0o0)).unwrap();
         let root = fs::read_dir(e.src.join("secret")).is_ok();
-        let s = e.sync();
+        let s = run(&e.plan(), &e.p, Options::default(), &Control::default()).unwrap();
         fs::set_permissions(e.src.join("secret"), fs::Permissions::from_mode(0o755)).unwrap();
         if root {
             eprintln!("SKIPPED: running as root");

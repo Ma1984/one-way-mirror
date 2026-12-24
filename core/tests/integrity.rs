@@ -243,8 +243,14 @@ fn readers_of_the_target_only_see_whole_files() {
 /// itself looked like that; once the writer stops, the next run must notice and fix it.
 #[test]
 fn file_changing_during_the_copy_is_never_mistaken_for_finished() {
+    // A small file can be copied and changed again within one tick of the file system clock.
+    for len in [3_000, 300_000, 3_000_000] {
+        live_file(len);
+    }
+}
+
+fn live_file(len: usize) {
     let e = Env::new();
-    let len = 3_000_000usize;
     put(&e.src, "live", &vec![0u8; len], T);
     for round in 0..12 {
         let done = Arc::new(AtomicBool::new(false));
@@ -268,7 +274,7 @@ fn file_changing_during_the_copy_is_never_mistaken_for_finished() {
         done.store(true, Relaxed);
         writer.join().unwrap();
         e.sync();
-        assert!(fs::read(e.src.join("live")).unwrap() == fs::read(e.dst.join("live")).unwrap(), "round {round}: stale copy taken for current");
+        assert!(fs::read(e.src.join("live")).unwrap() == fs::read(e.dst.join("live")).unwrap(), "{len} bytes, round {round}: stale copy taken for current");
     }
 }
 
@@ -310,6 +316,8 @@ fn full_disk_keeps_previous_versions() {
     let Ok(disk) = std::env::var("MIRROR_SMALL") else { return };
     let mut e = Env::new();
     e.dst = Path::new(&disk).join("t");
+    let _ = fs::remove_dir_all(&e.dst);
+    let _ = fs::remove_file(Path::new(&disk).join("filler"));
     fs::create_dir_all(&e.dst).unwrap();
     e.p.target = e.dst.to_str().unwrap().into();
     let mut rng = Rng(9);

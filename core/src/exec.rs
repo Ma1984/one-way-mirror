@@ -282,9 +282,15 @@ impl Run<'_> {
             return Ok(Outcome::Changed);
         }
         // An unknown or future time counts as fresh.
-        let settled = before.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > FRESH);
-        if !settled && (hash_file(src, buf, self.ctl, false)? != hash || !unchanged()?) {
-            return Ok(Outcome::Changed);
+        let age = before.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+        if age < FRESH {
+            // Wait until any further write must show up as a different time, then look again.
+            // Without this, a write right after the copy could leave the target stale for good.
+            let step = Duration::from_millis(self.plan.source_volume.time_step_ms().max(20) as u64);
+            std::thread::sleep(step.saturating_sub(age));
+            if hash_file(src, buf, self.ctl, false)? != hash || !unchanged()? {
+                return Ok(Outcome::Changed);
+            }
         }
         flush_data(&out)?;
         drop(out);
