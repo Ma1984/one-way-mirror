@@ -305,13 +305,15 @@ fn plan_items(app: State<App>, group: String, search: String, offset: usize, lim
 async fn synchronize(handle: AppHandle, id: String, allow_mass_delete: bool, delete_first: bool) -> Result<Summary, Fail> {
     let (p, plan) = {
         let app = handle.state::<App>();
-        let plan = app.plan.lock().unwrap().take();
+        let plan = app.plan.lock().unwrap().clone();
         match plan {
             Some((owner, plan)) if owner == id => (app.profile(&id)?, plan),
             _ => return Err(internal("compare first")),
         }
     };
     let mut s = job(&handle, move |ctl| exec::run(&plan, &p, Options { allow_mass_delete, delete_first }, ctl)).await?;
+    // A refused run changed nothing and keeps its preview; a finished one has used it up.
+    *handle.state::<App>().plan.lock().unwrap() = None;
     let result = match (s.remaining, s.issues.is_empty()) {
         (Some(0), true) => "ok",
         (Some(_), _) => "issues",
