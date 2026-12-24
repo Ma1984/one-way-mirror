@@ -2,3 +2,4 @@
 /dist
 /app/gen
 node_modules
+/e2e/screenshots

@@ -2,7 +2,11 @@
 
 Makes one folder an exact copy of another. One direction only: the source is never modified, the target ends up 1:1.
 
-**Status:** early development. The synchronization core works and is tested; the desktop app (Tauri, English and Czech) comes next. There is nothing to download yet.
+A desktop app for Windows in English and Czech, with a light and a dark theme. It also builds on Linux; macOS is untested beyond the core.
+
+**Status:** first version. Try it on unimportant data before you trust it with a real backup.
+
+**Download:** open the latest successful run under [Actions](../../actions/workflows/ci.yml) (GitHub sign-in required) and take `one-way-mirror-windows`. It is a single `.exe` without an installer. It is not signed, so Windows may warn about an unknown publisher.
 
 ## How it works
 
@@ -31,6 +35,22 @@ Symbolic links and junctions, NTFS permissions and alternate data streams. Skipp
 
 ## Development
 
+| Folder | Content |
+|---|---|
+| `core/` | Synchronization logic without any UI. Returns codes instead of sentences. |
+| `app/` | Tauri shell connecting the core and the UI. |
+| `ui/` | HTML, CSS and JavaScript without a build step. All texts are in `i18n.js`. |
+| `e2e/` | Drives the real application window. |
+
+Tests of the core:
+
     cargo test
 
-`core/` contains the synchronization logic without any UI. It returns codes instead of sentences, so all texts live in the app's translations.
+The application (Linux needs `libwebkit2gtk-4.1-dev`):
+
+    cargo run -p one-way-mirror
+    cargo build --release -p one-way-mirror --features custom-protocol
+
+End-to-end test, with `tauri-driver` and `WebKitWebDriver` (Linux) or `msedgedriver` (Windows) installed:
+
+    node e2e/run.mjs target/debug/one-way-mirror

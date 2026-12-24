@@ -345,6 +345,9 @@ pub fn compare(
         items.push(del(d, if conflict { Why::OtherKind } else { Why::NotInSource }));
     }
 
+    // Readable preview, and parents still come before their content.
+    items.sort_by(|a, b| a.rel.cmp(&b.rel));
+
     let mut need: i128 = 0;
     let mut freed: i128 = 0;
     let mut largest_swap = 0u64;

@@ -1,0 +1,19 @@
+[package]
+name = "one-way-mirror"
+version = "0.1.0"
+edition = "2021"
+description = "Makes one folder an exact copy of another"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+mirror-core = { path = "../core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+
+[features]
+# Embeds the UI in the executable. Needed for release builds.
+custom-protocol = ["tauri/custom-protocol"]
