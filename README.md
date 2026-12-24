@@ -6,7 +6,7 @@ A desktop app for Windows in English and Czech, with a light and a dark theme. I
 
 **Status:** first version. Try it on unimportant data before you trust it with a real backup.
 
-**Download:** open the latest successful run under [Actions](../../actions/workflows/ci.yml) (GitHub sign-in required) and take `one-way-mirror-windows`. It is a single `.exe` without an installer. It is not signed, so Windows may warn about an unknown publisher.
+**Download:** take `one-way-mirror.exe` from the [latest release](../../releases/latest). It is a single file without an installer for Windows 10 and 11. It is not signed, so Windows may warn about an unknown publisher.
 
 ## How it works
 

@@ -7,6 +7,11 @@ on:
 permissions:
   contents: read
 
+# A newer push makes the previous run pointless; tags always finish.
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
 jobs:
   test:
     strategy:
@@ -67,3 +72,22 @@ jobs:
         with:
           name: screenshots
           path: e2e/screenshots
+
+  # Pushing a tag such as v0.1.0 publishes a release, but only if everything above passed.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, windows-app]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: one-way-mirror-windows
+      - run: |
+          sha256sum one-way-mirror.exe > one-way-mirror.exe.sha256
+          gh release create "$GITHUB_REF_NAME" one-way-mirror.exe one-way-mirror.exe.sha256 \
+            --title "One Way Mirror ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/$GITHUB_REF_NAME.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
