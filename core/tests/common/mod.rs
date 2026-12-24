@@ -70,6 +70,8 @@ pub fn tree(root: &Path) -> Tree {
             }
         }
     }
+    // The canonical form also reaches long paths and names ending with a dot on Windows.
+    let root = &fs::canonicalize(root).unwrap();
     let mut v = Vec::new();
     walk(root, root, &mut v);
     v.sort();

@@ -34,24 +34,23 @@ jobs:
 
   windows-app:
     runs-on: windows-latest
+    timeout-minutes: 30
     env:
       # No Visual C++ runtime needed on the user's computer.
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - run: cargo build --locked --release -p one-way-mirror --features custom-protocol
       - uses: actions/upload-artifact@v4
         with:
           name: one-way-mirror-windows
           path: target/release/one-way-mirror.exe
-      - run: cargo install tauri-driver --locked
-      - name: Get the driver matching the installed WebView2
-        run: |
-          $v = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv
-          echo "WebView2 $v"
-          Invoke-WebRequest "https://msedgedriver.microsoft.com/$v/edgedriver_win64.zip" -OutFile driver.zip
-          Expand-Archive driver.zip driver
       - name: The program starts
         run: |
           $p = Start-Process target\release\one-way-mirror.exe -PassThru
@@ -61,7 +60,7 @@ jobs:
           echo "window: $($p.MainWindowTitle)"
           Stop-Process $p
       - name: Drive the real window
-        run: node e2e/run.mjs target/release/one-way-mirror.exe driver\msedgedriver.exe
+        run: node e2e/run.mjs target/release/one-way-mirror.exe
         timeout-minutes: 6
       - uses: actions/upload-artifact@v4
         if: always()

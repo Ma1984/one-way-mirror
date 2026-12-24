@@ -1,11 +1,11 @@
-// Drives the real application window through tauri-driver.
-// Usage: node e2e/run.mjs <path to the executable> [native driver]
+// Drives the real application window.
+// Usage: node e2e/run.mjs <path to the executable>
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 
-const [app, native] = process.argv.slice(2);
+const [app] = process.argv.slice(2);
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "owm-e2e-"));
 const shots = path.resolve("e2e/screenshots");
 fs.rmSync(shots, { recursive: true, force: true });
@@ -29,29 +29,98 @@ put(src, "edited.txt", "old");
 put(dst, "edited.txt", "newer", 1.75e9);
 for (let i = 0; i < 14; i++) put(dst, `old/scan ${i}.pdf`, Buffer.alloc(200000));
 
-const driver = spawn("tauri-driver", native ? ["--native-driver", native] : [], {
-  env: { ...process.env, OWM_CONFIG_DIR: path.join(dir, "config") },
-  stdio: "inherit",
-});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-let session;
+const env = { ...process.env, OWM_CONFIG_DIR: path.join(dir, "config") };
+const win = process.platform === "win32";
 
-async function call(method, url, body) {
-  const r = await fetch("http://127.0.0.1:4444" + url, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(60000) });
-  const { value } = await r.json();
-  if (value?.error) throw Error(JSON.stringify(value).slice(0, 500));
-  return value;
+// Linux: WebDriver through tauri-driver.
+async function webdriver() {
+  const child = spawn("tauri-driver", [], { env, stdio: "inherit" });
+  const call = async (method, url, body) => {
+    const r = await fetch("http://127.0.0.1:4444" + url, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(60000) });
+    const { value } = await r.json();
+    if (value?.error) throw Error(JSON.stringify(value).slice(0, 500));
+    return value;
+  };
+  let id;
+  for (let i = 0; !id; i++) {
+    await sleep(1000);
+    try {
+      id = (await call("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(app) } } } })).sessionId;
+    } catch (e) {
+      if (i > 8) throw e;
+    }
+  }
+  return {
+    run: (script, args) => call("POST", `/session/${id}/execute/sync`, { script, args }),
+    png: () => call("GET", `/session/${id}/screenshot`),
+    close: async () => {
+      await call("DELETE", `/session/${id}`).catch(() => {});
+      child.kill();
+    },
+  };
 }
-const js = (script, ...args) => call("POST", `/session/${session}/execute/sync`, { script, args });
-const command = (name, args = {}) => call("POST", `/session/${session}/execute/async`, {
-  script: "const d = arguments[2]; window.__TAURI__.core.invoke(arguments[0], arguments[1]).then((ok) => d({ ok }), (err) => d({ err }))",
-  args: [name, args],
-});
-const text = () => js("return document.body.innerText");
+
+// Windows: the DevTools protocol of WebView2.
+async function devtools() {
+  const port = 9333;
+  const child = spawn(path.resolve(app), [], {
+    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(dir, "webview") },
+    stdio: "inherit",
+  });
+  let page;
+  for (let i = 0; !page; i++) {
+    await sleep(1000);
+    page = await fetch(`http://127.0.0.1:${port}/json`, { signal: AbortSignal.timeout(3000) })
+      .then((r) => r.json()).then((l) => l.find((t) => t.type === "page"), () => null);
+    if (!page && i > 30) throw Error("WebView2 does not answer");
+  }
+  const socket = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((ok, no) => { socket.onopen = ok; socket.onerror = () => no(Error("cannot connect")); });
+  const waiting = new Map();
+  let last = 0;
+  socket.onmessage = ({ data }) => {
+    const m = JSON.parse(data);
+    waiting.get(m.id)?.(m);
+    waiting.delete(m.id);
+  };
+  const call = (method, params) => new Promise((ok, no) => {
+    const id = ++last;
+    const timer = setTimeout(() => no(Error(method + " timed out")), 60000);
+    waiting.set(id, (m) => { clearTimeout(timer); m.error ? no(Error(m.error.message)) : ok(m.result); });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+  return {
+    run: async (script, args) => {
+      const r = await call("Runtime.evaluate", {
+        expression: `(function () { ${script} }).apply(null, ${JSON.stringify(args)})`, returnByValue: true, awaitPromise: true,
+      });
+      if (r.exceptionDetails) throw Error(JSON.stringify(r.exceptionDetails).slice(0, 500));
+      return r.result.value;
+    },
+    png: async () => (await call("Page.captureScreenshot", { format: "png" })).data,
+    close: async () => {
+      socket.close();
+      spawnSync("taskkill", ["/pid", String(child.pid), "/t", "/f"]);
+    },
+  };
+}
+
+let page;
+const js = (script, ...args) => page.run(script, args);
+// Results are left in the page and picked up later; both protocols can do that.
+async function command(name, args = {}) {
+  await js("window.__r = null; window.__TAURI__.core.invoke(arguments[0], arguments[1]).then((ok) => (window.__r = { ok }), (err) => (window.__r = { err }))", name, args);
+  for (;; await sleep(20)) {
+    const r = await js("return window.__r");
+    if (r) return r;
+  }
+}
+const text = () => js("return document.body?.innerText ?? ''");
 let n = 0;
 async function shot(name) {
   await sleep(300);
-  fs.writeFileSync(path.join(shots, `${String(++n).padStart(2, "0")}-${name}.png`), Buffer.from(await call("GET", `/session/${session}/screenshot`), "base64"));
+  fs.writeFileSync(path.join(shots, `${String(++n).padStart(2, "0")}-${name}.png`), Buffer.from(await page.png(), "base64"));
 }
 async function until(what, ms = 30000) {
   for (const end = Date.now() + ms; Date.now() < end; await sleep(50)) if ((await text()).includes(what)) return;
@@ -67,15 +136,7 @@ function check(ok, what) {
 }
 
 try {
-  for (let i = 0; !session; i++) {
-    await sleep(1000);
-    try {
-      session = (await call("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(app) } } } })).sessionId;
-    } catch (e) {
-      console.log("no session yet:", e.message);
-      if (i > 2) throw e;
-    }
-  }
+  page = await (win ? devtools() : webdriver());
   await until("One Way Mirror");
   await click("EN");
   await click("Light");
@@ -133,10 +194,9 @@ try {
   check(list(src + "2") === list(dst), "an empty source leaves the target alone");
 } catch (e) {
   check(false, e.message);
-  if (session) await shot("error").catch(() => {});
+  if (page) await shot("error").catch(() => {});
 } finally {
-  if (session) await call("DELETE", `/session/${session}`).catch(() => {});
-  if (process.platform === "win32") spawnSync("taskkill", ["/pid", String(driver.pid), "/t", "/f"]);
-  else driver.kill();
+  await page?.close();
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 }
+process.exit();

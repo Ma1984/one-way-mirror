@@ -63,6 +63,6 @@ The application (Linux needs `libwebkit2gtk-4.1-dev`):
     cargo run -p one-way-mirror
     cargo build --release -p one-way-mirror --features custom-protocol
 
-End-to-end test, with `tauri-driver` and `WebKitWebDriver` (Linux) or `msedgedriver` (Windows) installed:
+End-to-end test (Linux needs `tauri-driver` and `WebKitWebDriver`):
 
     node e2e/run.mjs target/debug/one-way-mirror
