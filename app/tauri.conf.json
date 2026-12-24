@@ -6,7 +6,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "One Way Mirror", "width": 1080, "height": 740, "minWidth": 820, "minHeight": 560 }
+      { "create": false, "title": "One Way Mirror", "width": 1080, "height": 740, "minWidth": 820, "minHeight": 560 }
     ],
     "security": {
       "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; connect-src ipc: http://ipc.localhost"

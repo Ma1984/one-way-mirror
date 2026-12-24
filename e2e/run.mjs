@@ -65,7 +65,7 @@ async function webdriver() {
 async function devtools() {
   const port = 9333;
   const child = spawn(path.resolve(app), [], {
-    env: { ...env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(dir, "webview") },
+    env: { ...env, OWM_BROWSER_ARGS: `--remote-debugging-port=${port}`, WEBVIEW2_USER_DATA_FOLDER: path.join(dir, "webview") },
     stdio: "inherit",
   });
   let page;
@@ -197,6 +197,12 @@ try {
   if (page) await shot("error").catch(() => {});
 } finally {
   await page?.close();
-  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  await sleep(1000);
+  try {
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+  } catch (e) {
+    // WebView2 may hold its files a little longer.
+    console.log("left behind:", dir, e.code);
+  }
 }
 process.exit();

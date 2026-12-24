@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_dialog::DialogExt;
 
 /// Errors reach the UI as `{ code, … }`, see `mirror_core::Error`.
@@ -365,6 +365,13 @@ fn main() {
             // Starting with an empty list would overwrite a damaged file on the first save.
             let profiles = store.load()?;
             app.manage(App { store, profiles: Mutex::new(profiles), plan: Mutex::new(None), job: Mutex::new(None) });
+            let config = app.config().app.windows[0].clone();
+            let mut window = WebviewWindowBuilder::from_config(app.handle(), &config)?;
+            // Automated tests open a debugging port this way; only WebView2 on Windows uses it.
+            if let Ok(args) = std::env::var("OWM_BROWSER_ARGS") {
+                window = window.additional_browser_args(&args);
+            }
+            window.build()?;
             Ok(())
         })
         .on_window_event(|w, e| {
