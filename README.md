@@ -29,6 +29,18 @@ Deleting is permanent; there is no recycle bin and no old versions. Therefore:
 - Right before each deletion the program checks again that the item is missing from the source and unchanged since the preview.
 - If a source folder cannot be read, its copy in the target is left alone.
 
+## How file integrity is tested
+
+`core/tests/integrity.rs` tries to damage files and runs on Windows, Linux and macOS with every change:
+
+- the program is killed in the middle of copying, or stopped at various moments
+- the disk fills up during the run, or silently flips a bit while writing
+- another program keeps changing the file being copied
+- hundreds of random changes, compared byte by byte by code independent of the program
+- sizes around block boundaries and over 4 GB
+
+After each of these, the target must hold a complete old or a complete new version of every file, and the source must be untouched. Power loss cannot be tested this way: data is written out to the disk before a file gets its final name, but the rest is up to the disk.
+
 ## Not copied
 
 Symbolic links and junctions, NTFS permissions and alternate data streams. Skipped links are listed after the run.

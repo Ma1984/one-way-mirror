@@ -37,7 +37,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let session;
 
 async function call(method, url, body) {
-  const r = await fetch("http://127.0.0.1:4444" + url, { method, body: body && JSON.stringify(body) });
+  const r = await fetch("http://127.0.0.1:4444" + url, { method, body: body && JSON.stringify(body), signal: AbortSignal.timeout(60000) });
   const { value } = await r.json();
   if (value?.error) throw Error(JSON.stringify(value).slice(0, 500));
   return value;
@@ -72,7 +72,8 @@ try {
     try {
       session = (await call("POST", "/session", { capabilities: { alwaysMatch: { "tauri:options": { application: path.resolve(app) } } } })).sessionId;
     } catch (e) {
-      if (i > 8) throw e;
+      console.log("no session yet:", e.message);
+      if (i > 2) throw e;
     }
   }
   await until("One Way Mirror");

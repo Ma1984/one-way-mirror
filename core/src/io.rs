@@ -50,6 +50,20 @@ fn read_some(f: &mut File, buf: &mut [u8]) -> io::Result<usize> {
     }
 }
 
+/// Opens a source file for copying. On Windows nobody may write to it meanwhile, and a file
+/// that somebody is already writing to is refused as being in use.
+pub fn open_source(path: &Path) -> io::Result<File> {
+    let mut o = File::options();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_DELETE, FILE_SHARE_READ};
+        o.share_mode(FILE_SHARE_READ | FILE_SHARE_DELETE);
+    }
+    o.open(path)
+}
+
 /// Copies the content and returns its checksum and length.
 pub fn copy_hashed(src: &mut File, dst: &mut File, buf: &mut Buffer, ctl: &Control) -> Result<(blake3::Hash, u64), IoFail> {
     let mut hash = blake3::Hasher::new();

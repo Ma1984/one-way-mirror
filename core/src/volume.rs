@@ -35,6 +35,13 @@ impl Volume {
         matches!(self.fs.to_lowercase().as_str(), "fat32" | "vfat" | "fat" | "msdos").then_some(u32::MAX as u64)
     }
 
+    /// How precisely the file system stores times, in milliseconds.
+    /// Anything not known to be precise is treated like FAT with its two-second steps.
+    pub fn time_step_ms(&self) -> i64 {
+        const PRECISE: &[&str] = &["ntfs", "ntfs3", "refs", "exfat", "ext4", "xfs", "btrfs", "f2fs", "tmpfs", "overlay"];
+        if self.media != Media::Network && PRECISE.contains(&self.fs.to_lowercase().as_str()) { 20 } else { 2000 }
+    }
+
     /// Are "Photo.jpg" and "photo.jpg" the same file on this disk?
     pub fn ignores_case(&self) -> bool {
         cfg!(any(windows, target_os = "macos"))

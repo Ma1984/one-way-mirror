@@ -11,9 +11,6 @@ use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-/// FAT stores time in two-second steps.
-const TIME_TOLERANCE_MS: i64 = 2000;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Action {
@@ -204,6 +201,7 @@ pub fn compare(
     }
 
     let fold = tv.ignores_case();
+    let tolerance = tv.time_step_ms();
     let mut issues = src.issues;
     issues.extend(dst.issues.into_iter().map(|i| Issue { side: Side::Target, ..i }));
 
@@ -302,10 +300,10 @@ pub fn compare(
             continue;
         }
         if s.size != d.size {
-            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + TIME_TOLERANCE_MS { Why::TargetNewer } else { Why::Size }, d.size));
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + tolerance { Why::TargetNewer } else { Why::Size }, d.size));
         } else if how == Compare::Content {
             to_hash.push((s, d));
-        } else if (s.mtime - d.mtime).abs() > TIME_TOLERANCE_MS {
+        } else if (s.mtime - d.mtime).abs() > tolerance {
             items.push(put(s, Action::Overwrite, if d.mtime > s.mtime { Why::TargetNewer } else { Why::Time }, d.size));
         } else {
             same.push((s.rel.clone(), s.size));

@@ -2,7 +2,7 @@
 
 use crate::control::{Control, Phase};
 use crate::filter::{Filter, TEMP_PREFIX, TEMP_SUFFIX};
-use crate::io::{copy_attributes, copy_hashed, flush_data, flush_volume, hash_file, make_writable, Buffer, IoFail, KeepAwake};
+use crate::io::{copy_attributes, copy_hashed, flush_data, flush_volume, hash_file, make_writable, open_source, Buffer, IoFail, KeepAwake};
 use crate::plan::{compare, Action, Item, Plan, Why};
 use crate::profile::{Compare, Profile, Verify};
 use crate::scan::{kind_of, mtime_ms, Kind};
@@ -15,10 +15,13 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::Mutex;
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Files from this size up are copied with less parallelism.
 const LARGE: u64 = 16 << 20;
+
+/// A file changed this recently could change again without its time showing it.
+const FRESH: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -52,6 +55,8 @@ struct Run<'a> {
     verify: bool,
     ctl: &'a Control,
     issues: Mutex<Vec<Issue>>,
+    /// Makes temporary names unique even next to leftovers of a crashed run.
+    run_id: u128,
     counter: AtomicU64,
     copied: AtomicU64,
     overwritten: AtomicU64,
@@ -80,6 +85,7 @@ pub fn run(plan: &Plan, p: &Profile, opt: Options, ctl: &Control) -> Result<Summ
         verify: p.verify != Verify::None,
         ctl,
         issues: Mutex::new(plan.issues.clone()),
+        run_id: SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos(),
         counter: AtomicU64::new(0),
         copied: Default::default(),
         overwritten: Default::default(),
@@ -191,7 +197,7 @@ impl Run<'_> {
 
     fn temp_name(&self, path: &Path) -> PathBuf {
         let n = self.counter.fetch_add(1, Relaxed);
-        path.with_file_name(format!("{TEMP_PREFIX}{}-{n}{TEMP_SUFFIX}", std::process::id()))
+        path.with_file_name(format!("{TEMP_PREFIX}{:x}-{n}{TEMP_SUFFIX}", self.run_id))
     }
 
     /// Disk full or disconnected: there is no point in going on.
@@ -263,20 +269,31 @@ impl Run<'_> {
 
     /// Copies under a temporary name; only a complete and verified file gets the final one.
     fn copy_once(&self, src: &Path, tmp: &Path, dst: &Path, buf: &mut Buffer) -> Result<Outcome, IoFail> {
-        let mut input = File::open(src)?;
+        let mut input = open_source(src)?;
         let before = input.metadata()?;
         let mut out = File::options().write(true).create_new(true).open(tmp)?;
         let (hash, len) = copy_hashed(&mut input, &mut out, buf, self.ctl)?;
-        let after = fs::metadata(src)?;
-        if len != before.len() || after.len() != len || mtime_ms(&after) != mtime_ms(&before) {
+        let time = FileTime::from_last_modification_time(&before);
+        let unchanged = || -> io::Result<bool> {
+            let now = fs::metadata(src)?;
+            Ok(before.len() == len && now.len() == len && FileTime::from_last_modification_time(&now) == time)
+        };
+        if !unchanged()? {
+            return Ok(Outcome::Changed);
+        }
+        // An unknown or future time counts as fresh.
+        let settled = before.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age > FRESH);
+        if !settled && (hash_file(src, buf, self.ctl, false)? != hash || !unchanged()?) {
             return Ok(Outcome::Changed);
         }
         flush_data(&out)?;
         drop(out);
+        #[cfg(test)]
+        tests::damage(tmp);
         if self.verify && hash_file(tmp, buf, self.ctl, false)? != hash {
             return Ok(Outcome::Corrupt);
         }
-        filetime::set_file_mtime(tmp, FileTime::from_last_modification_time(&before))?;
+        filetime::set_file_mtime(tmp, time)?;
         if let Err(e) = fs::rename(tmp, dst) {
             if e.kind() != ErrorKind::PermissionDenied {
                 return Err(e.into());
@@ -390,5 +407,49 @@ enum Refused {
 impl From<io::Error> for Refused {
     fn from(e: io::Error) -> Self {
         Refused::Io(e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::prepare;
+
+    /// How many of the following writes the simulated bad disk damages.
+    static DAMAGE: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn damage(tmp: &Path) {
+        if DAMAGE.fetch_update(Relaxed, Relaxed, |n| n.checked_sub(1)).is_ok() {
+            let mut data = fs::read(tmp).unwrap();
+            let middle = data.len() / 2;
+            data[middle] ^= 1;
+            fs::write(tmp, data).unwrap();
+        }
+    }
+
+    #[test]
+    fn single_flipped_bit_never_reaches_the_target() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("s"), d.path().join("t"));
+        fs::create_dir(&src).unwrap();
+        fs::create_dir(&dst).unwrap();
+        fs::write(src.join("f"), vec![5u8; 3_000_000]).unwrap();
+        fs::write(dst.join("f"), b"previous version").unwrap();
+        let p = Profile { source: src.to_str().unwrap().into(), target: dst.to_str().unwrap().into(), ..Default::default() };
+        let sync = || run(&prepare(&p, &Control::default()).unwrap(), &p, Options::default(), &Control::default()).unwrap();
+
+        // The disk damages every write: the previous version stays and the user is told.
+        DAMAGE.store(2, Relaxed);
+        let s = sync();
+        assert_eq!((s.overwritten, s.issues.len(), s.remaining), (0, 1, Some(1)));
+        assert_eq!(s.issues[0].problem, Problem::VerifyFailed);
+        assert_eq!(fs::read(dst.join("f")).unwrap(), b"previous version");
+        assert_eq!(fs::read_dir(&dst).unwrap().count(), 1);
+
+        // It damages one write: the second attempt succeeds.
+        DAMAGE.store(1, Relaxed);
+        let s = sync();
+        assert_eq!((s.overwritten, s.issues.len(), s.remaining), (1, 0, Some(0)));
+        assert_eq!(fs::read(dst.join("f")).unwrap(), vec![5u8; 3_000_000]);
     }
 }

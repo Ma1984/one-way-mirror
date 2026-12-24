@@ -16,7 +16,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-      - name: Mount a FAT disk
+      - name: Mount a FAT disk and a small one
         if: runner.os == 'Linux'
         run: |
           truncate -s 200M "$RUNNER_TEMP/fat.img"
@@ -24,8 +24,13 @@ jobs:
           sudo mkdir /mnt/fat
           sudo mount -o loop,uid=$(id -u) "$RUNNER_TEMP/fat.img" /mnt/fat
           echo MIRROR_FAT=/mnt/fat >> "$GITHUB_ENV"
+          sudo mkdir /mnt/small
+          sudo mount -t tmpfs -o size=20m,mode=777 tmpfs /mnt/small
+          echo MIRROR_SMALL=/mnt/small >> "$GITHUB_ENV"
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --locked
+      - run: cargo test --locked -p mirror-core
+      - name: File over 4 GB
+        run: cargo test --locked -p mirror-core --release --test integrity -- --ignored
 
   windows-app:
     runs-on: windows-latest
@@ -41,9 +46,23 @@ jobs:
           name: one-way-mirror-windows
           path: target/release/one-way-mirror.exe
       - run: cargo install tauri-driver --locked
+      - name: Get the driver matching the installed WebView2
+        run: |
+          $v = (Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}').pv
+          echo "WebView2 $v"
+          Invoke-WebRequest "https://msedgedriver.microsoft.com/$v/edgedriver_win64.zip" -OutFile driver.zip
+          Expand-Archive driver.zip driver
+      - name: The program starts
+        run: |
+          $p = Start-Process target\release\one-way-mirror.exe -PassThru
+          Start-Sleep 8
+          $p.Refresh()
+          if ($p.HasExited) { throw "exited with code $($p.ExitCode)" }
+          echo "window: $($p.MainWindowTitle)"
+          Stop-Process $p
       - name: Drive the real window
-        run: node e2e/run.mjs target/release/one-way-mirror.exe "$env:EDGEWEBDRIVER\msedgedriver.exe"
-        timeout-minutes: 5
+        run: node e2e/run.mjs target/release/one-way-mirror.exe driver\msedgedriver.exe
+        timeout-minutes: 6
       - uses: actions/upload-artifact@v4
         if: always()
         with:

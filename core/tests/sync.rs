@@ -1,79 +1,15 @@
-use filetime::FileTime;
+mod common;
+
+use common::*;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use mirror_core::control::Control;
-use mirror_core::exec::{run, Options, Summary};
-use mirror_core::plan::{prepare, Action, Plan, Why};
-use mirror_core::profile::{Compare, LastRun, Profile, Store, Verify};
+use mirror_core::exec::{run, Options};
+use mirror_core::plan::{prepare, Action, Why};
+use mirror_core::profile::{Compare, Profile, Store, Verify};
 use mirror_core::volume::Binding;
 use mirror_core::{Error, Problem};
-
-struct Env {
-    _tmp: tempfile::TempDir,
-    src: PathBuf,
-    dst: PathBuf,
-    p: Profile,
-}
-
-impl Env {
-    fn new() -> Env {
-        let tmp = tempfile::tempdir().unwrap();
-        let (src, dst) = (tmp.path().join("source"), tmp.path().join("target with space"));
-        fs::create_dir(&src).unwrap();
-        fs::create_dir(&dst).unwrap();
-        let p = Profile {
-            source: src.to_str().unwrap().into(),
-            target: dst.to_str().unwrap().into(),
-            last_run: Some(LastRun::default()),
-            ..Default::default()
-        };
-        Env { _tmp: tmp, src, dst, p }
-    }
-    fn plan(&self) -> Plan {
-        prepare(&self.p, &Control::default()).unwrap_or_else(|e| panic!("{e:?}"))
-    }
-    fn exec(&self, plan: &Plan) -> Summary {
-        run(plan, &self.p, Options { allow_mass_delete: true, delete_first: false }, &Control::default()).unwrap()
-    }
-    fn sync(&self) -> Summary {
-        self.exec(&self.plan())
-    }
-    fn assert_mirror(&self) {
-        assert_eq!(tree(&self.src), tree(&self.dst));
-    }
-}
-
-fn put(root: &Path, rel: &str, data: &[u8], time: i64) {
-    let p = root.join(rel);
-    fs::create_dir_all(p.parent().unwrap()).unwrap();
-    fs::write(&p, data).unwrap();
-    filetime::set_file_mtime(&p, FileTime::from_unix_time(time, 0)).unwrap();
-}
-
-type Tree = Vec<(String, Option<(Vec<u8>, i64)>)>;
-
-fn tree(root: &Path) -> Tree {
-    fn walk(root: &Path, dir: &Path, out: &mut Tree) {
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            let rel = p.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/");
-            if p.is_dir() {
-                out.push((rel, None));
-                walk(root, &p, out);
-            } else {
-                let t = FileTime::from_last_modification_time(&fs::metadata(&p).unwrap()).unix_seconds();
-                out.push((rel, Some((fs::read(&p).unwrap(), t))));
-            }
-        }
-    }
-    let mut v = Vec::new();
-    walk(root, root, &mut v);
-    v.sort();
-    v
-}
-
-const T: i64 = 1_700_000_000;
 
 #[test]
 fn full_cycle_ends_as_mirror() {
@@ -235,7 +171,7 @@ fn time_and_content_comparison() {
     put(&e.src, "same time", b"AAAA", T);
     put(&e.dst, "same time", b"BBBB", T);
     put(&e.src, "fat", b"1", T);
-    put(&e.dst, "fat", b"1", T + 2);
+    put(&e.dst, "fat", b"1", T);
     put(&e.src, "newer in target", b"1", T);
     put(&e.dst, "newer in target", b"2", T + 60);
     let p = e.plan();

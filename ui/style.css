@@ -18,22 +18,23 @@
   color-scheme: light;
 }
 :root[data-theme="dark"] {
-  --bg: #10191c;
-  --side: #0c1315;
-  --card: #182428;
-  --line: #2a3a3f;
-  --ink: #e4eef0;
-  --dim: #94a9af;
-  --accent: #55bfc0;
-  --accent-ink: #06201f;
-  --accent-soft: #1b3a3d;
-  --new: #62ca95;
-  --changed: #82b4f5;
-  --delete: #f58c82;
-  --delete-soft: #3b2220;
-  --warn: #eec069;
-  --warn-soft: #372d18;
-  --shadow: none;
+  /* Neutral greys, as in photo editors: no colour cast, softer than black */
+  --bg: #484848;
+  --side: #3c3c3c;
+  --card: #535353;
+  --line: #6d6d6d;
+  --ink: #f2f2f2;
+  --dim: #c6c6c6;
+  --accent: #9ed3d6;
+  --accent-ink: #1d2f30;
+  --accent-soft: #4d6466;
+  --new: #a3e0b8;
+  --changed: #b5d2fa;
+  --delete: #ffbcb4;
+  --delete-soft: #6b4643;
+  --warn: #f6d58f;
+  --warn-soft: #645637;
+  --shadow: 0 1px 3px rgb(0 0 0 / 18%);
   color-scheme: dark;
 }
 
@@ -75,6 +76,7 @@ aside:has(.locked) .profile:not([aria-current="true"]) { opacity: .5; cursor: de
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); padding: 10px 24px; font-weight: 600; }
 .btn.primary:hover:not(:disabled) { filter: brightness(1.08); }
 .btn.danger { background: var(--delete); border-color: var(--delete); color: var(--card); }
+:root[data-theme="dark"] .btn.danger { color: #3a1410; }
 .btn.quiet { border-color: transparent; background: none; color: var(--dim); }
 .btn.quiet:hover:not(:disabled) { color: var(--ink); background: color-mix(in srgb, var(--ink) 6%, transparent); }
 .btn.small { padding: 4px 10px; font-size: 13px; }
@@ -90,7 +92,7 @@ input[type="number"] { width: 72px; }
 input[type="checkbox"] { width: 17px; height: 17px; accent-color: var(--accent); margin: 2px 0 0; flex: none; }
 label.check { display: flex; gap: 10px; align-items: flex-start; }
 
-:root[data-theme="dark"] .seg button[aria-pressed="true"] { background: var(--line); }
+:root[data-theme="dark"] .seg button[aria-pressed="true"] { background: #6a6a6a; }
 
 /* Main */
 main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
