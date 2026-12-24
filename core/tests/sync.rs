@@ -339,7 +339,7 @@ fn profiles_survive_restart() {
     assert_eq!((l.len(), l[0].name.as_str(), l[0].parallel), (2, "Photos", Some(3)));
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn case_only_rename_keeps_the_file() {
     let e = Env::new();
@@ -358,6 +358,7 @@ mod unix {
     use super::*;
     use std::os::unix::fs::{symlink, PermissionsExt};
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn case_matters_on_linux_disks() {
         let e = Env::new();

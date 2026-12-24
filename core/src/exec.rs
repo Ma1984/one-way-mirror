@@ -37,6 +37,8 @@ pub struct Summary {
     pub bytes: u64,
     pub verified: u64,
     pub issues: Vec<Issue>,
+    /// Total number of issues; the UI may receive a shortened list.
+    pub issue_count: usize,
     pub cancelled: bool,
     /// Why the run ended early.
     pub stopped: Option<Error>,
@@ -102,6 +104,7 @@ pub fn run(plan: &Plan, p: &Profile, opt: Options, ctl: &Control) -> Result<Summ
         Err(e) => s.stopped = Some(e),
     }
     s.issues = r.issues.into_inner().unwrap();
+    s.issue_count = s.issues.len();
     s.seconds = started.elapsed().as_secs();
     Ok(s)
 }
@@ -123,7 +126,7 @@ impl Run<'_> {
         for i in of(&|i| i.action == Action::Rename) {
             ctl.checkpoint()?;
             let from = plan.target.join(i.from.as_ref().unwrap_or(&i.rel));
-            if let Err(e) = fs::rename(from, plan.target.join(&i.rel)) {
+            if let Err(e) = self.rename_case(&from, &plan.target.join(&i.rel)) {
                 self.issue(Issue::io(&i.rel, Problem::RenameFailed, &e));
             }
         }
@@ -177,6 +180,20 @@ impl Run<'_> {
         Ok(after.items.iter().filter(|i| !time_only(i)).count() as u64)
     }
 
+    /// Linux silently ignores a rename on FAT that changes only letter case, so it takes two steps.
+    fn rename_case(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let tmp = self.temp_name(to);
+        fs::rename(from, &tmp)?;
+        fs::rename(&tmp, to).inspect_err(|_| {
+            let _ = fs::rename(&tmp, from);
+        })
+    }
+
+    fn temp_name(&self, path: &Path) -> PathBuf {
+        let n = self.counter.fetch_add(1, Relaxed);
+        path.with_file_name(format!("{TEMP_PREFIX}{}-{n}{TEMP_SUFFIX}", std::process::id()))
+    }
+
     /// Disk full or disconnected: there is no point in going on.
     fn fatal(&self, e: &io::Error) -> Result<(), Error> {
         if e.kind() == ErrorKind::StorageFull {
@@ -217,9 +234,7 @@ impl Run<'_> {
         self.ctl.current(&i.rel);
         for attempt in 0..2 {
             let dst = self.plan.target.join(&i.rel);
-            let tmp = dst.with_file_name(format!(
-                "{TEMP_PREFIX}{}-{}{TEMP_SUFFIX}", std::process::id(), self.counter.fetch_add(1, Relaxed)
-            ));
+            let tmp = self.temp_name(&dst);
             let res = self.copy_once(&self.plan.source.join(&i.rel), &tmp, &dst, buf);
             if !matches!(res, Ok(Outcome::Done(_))) {
                 let _ = fs::remove_file(&tmp);
