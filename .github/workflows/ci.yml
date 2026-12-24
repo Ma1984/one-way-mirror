@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Mount a FAT disk
+        if: runner.os == 'Linux'
+        run: |
+          truncate -s 200M "$RUNNER_TEMP/fat.img"
+          mkfs.vfat -F32 "$RUNNER_TEMP/fat.img"
+          sudo mkdir /mnt/fat
+          sudo mount -o loop,uid=$(id -u) "$RUNNER_TEMP/fat.img" /mnt/fat
+          echo MIRROR_FAT=/mnt/fat >> "$GITHUB_ENV"
+      - run: cargo test --locked

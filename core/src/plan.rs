@@ -1,0 +1,400 @@
+//! Compares the source with the target. Nothing is written here.
+
+use crate::control::{Control, Phase};
+use crate::filter::Filter;
+use crate::io::{hash_file, Buffer, IoFail};
+use crate::profile::{Compare, Profile};
+use crate::scan::{scan, Entry, Kind, Scan, ScanError};
+use crate::volume::{self, full_path, resolve, volume, Binding, Resolved, Volume};
+use crate::{Error, Issue, Problem, Side};
+use serde::Serialize;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// FAT stores time in two-second steps.
+const TIME_TOLERANCE_MS: i64 = 2000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Action {
+    /// Only the letter case of the name differs.
+    Rename,
+    CreateDir,
+    Copy,
+    Overwrite,
+    Delete,
+    DeleteDir,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Why {
+    New,
+    Size,
+    Time,
+    /// The file in the target is newer than in the source.
+    TargetNewer,
+    Content,
+    NameCase,
+    NotInSource,
+    /// The target has an item of a different kind in the way.
+    OtherKind,
+}
+
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub action: Action,
+    pub why: Why,
+    pub rel: PathBuf,
+    /// Previous name when renaming.
+    pub from: Option<PathBuf>,
+    /// Size in the source, or in the target for deletions.
+    pub size: u64,
+    pub old_size: u64,
+    /// Modification time; checked again right before a deletion.
+    pub mtime: i64,
+    pub kind: Kind,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Stats {
+    pub source_files: u64,
+    pub source_bytes: u64,
+    pub target_files: u64,
+    pub target_bytes: u64,
+    pub new_files: u64,
+    pub new_bytes: u64,
+    pub changed_files: u64,
+    pub changed_bytes: u64,
+    pub target_newer: u64,
+    pub renamed: u64,
+    pub delete_files: u64,
+    pub delete_bytes: u64,
+    pub new_dirs: u64,
+    pub delete_dirs: u64,
+    pub same_files: u64,
+}
+
+pub struct Plan {
+    pub source: PathBuf,
+    pub target: PathBuf,
+    pub source_disk: Option<Binding>,
+    pub target_disk: Option<Binding>,
+    pub source_volume: Volume,
+    pub target_volume: Volume,
+    pub workers: (usize, usize),
+    pub items: Vec<Item>,
+    /// Files that already match; used by full verification.
+    pub same: Vec<(PathBuf, u64)>,
+    pub issues: Vec<Issue>,
+    pub stats: Stats,
+    /// An unusual amount would be deleted: needs explicit consent to run.
+    pub mass_delete: bool,
+    /// Space needed on the target when copying first and deleting afterwards…
+    pub space_needed: u64,
+    /// …and when extra files are deleted first.
+    pub space_needed_delete_first: u64,
+}
+
+fn locate(path: &str, disk: Option<&Binding>, side: Side) -> Result<PathBuf, Error> {
+    if path.trim().is_empty() {
+        return Err(Error::NotSelected { side });
+    }
+    if !Path::new(path).is_absolute() {
+        return Err(Error::NotAbsolute { path: path.into() });
+    }
+    let label = || disk.map(|d| d.label.clone()).unwrap_or_default();
+    let found = match resolve(Path::new(path), disk) {
+        Resolved::Here(p) | Resolved::Moved(p) => p,
+        Resolved::WrongDisk => return Err(Error::WrongDisk { side, label: label() }),
+        Resolved::NotConnected => return Err(Error::NotConnected { side, label: label() }),
+    };
+    full_path(&found).map_err(|e| {
+        let path = found.to_string_lossy().into_owned();
+        if e.kind() == std::io::ErrorKind::NotFound {
+            Error::Missing { side, path }
+        } else {
+            Error::CannotRead { side, path, reason: (&e).into() }
+        }
+    })
+}
+
+/// Checks the profile's folders and builds the list of changes.
+pub fn prepare(p: &Profile, ctl: &Control) -> Result<Plan, Error> {
+    let source = locate(&p.source, p.source_disk.as_ref(), Side::Source)?;
+    let target = locate(&p.target, p.target_disk.as_ref(), Side::Target)?;
+    if !source.exists() {
+        return Err(Error::Missing { side: Side::Source, path: p.source.clone() });
+    }
+    for (side, dir) in [(Side::Source, &source), (Side::Target, &target)] {
+        if dir.exists() && !dir.is_dir() {
+            return Err(Error::NotAFolder { side, path: dir.to_string_lossy().into_owned() });
+        }
+    }
+    check_overlap(&source, &target)?;
+    let filter = Filter::new(p.skip_system, &p.excludes)?;
+    compare(&source, &target, p.compare, &filter, p.parallel, p.last_run.is_none(), ctl)
+}
+
+fn check_overlap(a: &Path, b: &Path) -> Result<(), Error> {
+    let norm = |p: &Path| if cfg!(any(windows, target_os = "macos")) { PathBuf::from(p.to_string_lossy().to_lowercase()) } else { p.to_path_buf() };
+    let (a, b) = (norm(a), norm(b));
+    if a == b {
+        Err(Error::SameFolder)
+    } else if b.starts_with(&a) {
+        Err(Error::TargetInsideSource)
+    } else if a.starts_with(&b) {
+        Err(Error::SourceInsideTarget)
+    } else {
+        Ok(())
+    }
+}
+
+/// Key used to pair a file in the source with one in the target.
+fn key(rel: &Path, fold: bool) -> PathBuf {
+    if fold { PathBuf::from(rel.to_string_lossy().to_lowercase()) } else { rel.to_path_buf() }
+}
+
+fn with_parents(paths: impl Iterator<Item = PathBuf>) -> HashSet<PathBuf> {
+    let mut out = HashSet::new();
+    for p in paths {
+        for a in p.ancestors() {
+            if !out.insert(a.to_path_buf()) {
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn scan_side(root: &Path, filter: &Filter, ctl: &Control, side: Side) -> Result<Scan, Error> {
+    scan(root, filter, ctl).map_err(|e| match e {
+        ScanError::Cancelled => Error::Cancelled,
+        ScanError::Root(e) => Error::CannotRead { side, path: root.to_string_lossy().into_owned(), reason: (&e).into() },
+    })
+}
+
+/// `first_run`: the target has never been synchronized, so any deletion is suspicious.
+pub fn compare(
+    source: &Path,
+    target: &Path,
+    how: Compare,
+    filter: &Filter,
+    parallel: Option<usize>,
+    first_run: bool,
+    ctl: &Control,
+) -> Result<Plan, Error> {
+    ctl.begin(Phase::Scan, 0, 0);
+    let (sv, tv) = (volume(source).unwrap_or_default(), volume(target).unwrap_or_default());
+    let src = scan_side(source, filter, ctl, Side::Source)?;
+    let dst = if target.exists() { scan_side(target, filter, ctl, Side::Target)? } else { Scan::default() };
+
+    let mut st = Stats::default();
+    for e in src.entries.iter().filter(|e| e.kind == Kind::File) {
+        st.source_files += 1;
+        st.source_bytes += e.size;
+    }
+    for e in dst.entries.iter().filter(|e| e.kind != Kind::Dir) {
+        st.target_files += 1;
+        st.target_bytes += e.size;
+    }
+    if st.source_files == 0 && st.target_files > 0 {
+        return Err(Error::EmptySource);
+    }
+
+    let fold = tv.ignores_case();
+    let mut issues = src.issues;
+    issues.extend(dst.issues.into_iter().map(|i| Issue { side: Side::Target, ..i }));
+
+    let by_key: HashMap<PathBuf, usize> = dst.entries.iter().enumerate().map(|(i, e)| (key(&e.rel, fold), i)).collect();
+    let mut matched = vec![false; dst.entries.len()];
+    // Whatever we cannot read or transfer from the source is left alone in the target.
+    let mut protected: HashSet<PathBuf> = src.unreadable.iter().map(|p| key(p, fold)).collect();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut skipped_dirs: HashSet<PathBuf> = HashSet::new();
+    let mut wanted: Vec<(&Entry, Option<usize>)> = Vec::new();
+
+    for e in &src.entries {
+        let k = key(&e.rel, fold);
+        if e.rel.parent().is_some_and(|p| skipped_dirs.contains(p)) {
+            if e.kind == Kind::Dir {
+                skipped_dirs.insert(e.rel.clone());
+            }
+            protected.insert(k);
+            continue;
+        }
+        if matches!(e.kind, Kind::Link | Kind::Other) {
+            let what = if e.kind == Kind::Link { Problem::LinkSkipped } else { Problem::SpecialSkipped };
+            issues.push(Issue::new(&e.rel, what));
+            protected.insert(k);
+            continue;
+        }
+        if fold && !seen.insert(k.clone()) {
+            issues.push(Issue::new(&e.rel, Problem::CaseCollision));
+            if e.kind == Kind::Dir {
+                skipped_dirs.insert(e.rel.clone());
+            }
+            continue;
+        }
+        if e.kind == Kind::File && tv.max_file().is_some_and(|m| e.size > m) {
+            issues.push(Issue::new(&e.rel, Problem::TooBigForDisk));
+            protected.insert(k);
+            continue;
+        }
+        let hit = by_key.get(&k).copied();
+        if let Some(i) = hit {
+            matched[i] = true;
+        }
+        wanted.push((e, hit));
+    }
+
+    // Target folders that must stay because they hold something we do not touch.
+    let keep = with_parents(
+        protected.iter().cloned()
+            .chain(dst.holds_ignored.iter().map(|p| key(p, fold)))
+            .chain(dst.unreadable.iter().map(|p| key(p, fold))),
+    );
+    let is_protected = |k: &Path| k.ancestors().any(|a| protected.contains(a));
+
+    let mut items: Vec<Item> = Vec::new();
+    let mut same = Vec::new();
+    let mut to_hash: Vec<(&Entry, &Entry)> = Vec::new();
+    let mut blocked: HashSet<PathBuf> = HashSet::new();
+    let mut replaced_dirs: HashSet<PathBuf> = HashSet::new();
+    let del = |e: &Entry, why| Item {
+        action: if e.kind == Kind::Dir { Action::DeleteDir } else { Action::Delete },
+        why, rel: e.rel.clone(), from: None, size: e.size, old_size: e.size, mtime: e.mtime, kind: e.kind,
+    };
+    let put = |e: &Entry, action, why, old_size| Item {
+        action, why, rel: e.rel.clone(), from: None, size: e.size, old_size, mtime: e.mtime, kind: e.kind,
+    };
+
+    for (s, hit) in &wanted {
+        if s.rel.parent().is_some_and(|p| blocked.contains(p)) {
+            if s.kind == Kind::Dir {
+                blocked.insert(s.rel.clone());
+            }
+            continue;
+        }
+        let create = if s.kind == Kind::Dir { Action::CreateDir } else { Action::Copy };
+        let Some(d) = hit.map(|i| &dst.entries[i]) else {
+            items.push(put(s, create, Why::New, 0));
+            continue;
+        };
+        if s.kind != d.kind {
+            if d.kind == Kind::Dir {
+                if keep.contains(&key(&d.rel, fold)) {
+                    issues.push(Issue::new(&s.rel, Problem::FolderInTheWay));
+                    continue;
+                }
+                replaced_dirs.insert(d.rel.clone());
+            }
+            items.push(del(d, Why::OtherKind));
+            items.push(put(s, create, Why::New, 0));
+            continue;
+        }
+        if s.rel.file_name() != d.rel.file_name() {
+            let from = s.rel.with_file_name(d.rel.file_name().unwrap_or_default());
+            items.push(Item { from: Some(from), ..put(s, Action::Rename, Why::NameCase, d.size) });
+        }
+        if s.kind == Kind::Dir {
+            continue;
+        }
+        if s.size != d.size {
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + TIME_TOLERANCE_MS { Why::TargetNewer } else { Why::Size }, d.size));
+        } else if how == Compare::Content {
+            to_hash.push((s, d));
+        } else if (s.mtime - d.mtime).abs() > TIME_TOLERANCE_MS {
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime { Why::TargetNewer } else { Why::Time }, d.size));
+        } else {
+            same.push((s.rel.clone(), s.size));
+        }
+    }
+
+    if !to_hash.is_empty() {
+        ctl.begin(Phase::Compare, to_hash.len() as u64, to_hash.iter().map(|(s, _)| s.size * 2).sum());
+        let mut buf = Buffer::default();
+        for (s, d) in to_hash {
+            ctl.current(&s.rel);
+            let a = hash_file(&source.join(&s.rel), &mut buf, ctl, true);
+            let a = match a {
+                Ok(h) => h,
+                Err(IoFail::Cancelled) => return Err(Error::Cancelled),
+                Err(IoFail::Io(e)) => {
+                    issues.push(Issue::io(&s.rel, Problem::CompareFailed, &e));
+                    continue;
+                }
+            };
+            match hash_file(&target.join(&d.rel), &mut buf, ctl, true) {
+                Ok(b) if a == b => same.push((s.rel.clone(), s.size)),
+                // An unreadable copy in the target is a reason to replace it.
+                Ok(_) | Err(IoFail::Io(_)) => items.push(put(s, Action::Overwrite, Why::Content, d.size)),
+                Err(IoFail::Cancelled) => return Err(Error::Cancelled),
+            }
+            ctl.file_done();
+        }
+    }
+
+    for (d, _) in dst.entries.iter().zip(&matched).filter(|(_, m)| !**m) {
+        let k = key(&d.rel, fold);
+        if is_protected(&k) || (d.kind == Kind::Dir && keep.contains(&k)) {
+            continue;
+        }
+        let conflict = d.rel.ancestors().skip(1).any(|a| replaced_dirs.contains(a));
+        items.push(del(d, if conflict { Why::OtherKind } else { Why::NotInSource }));
+    }
+
+    let mut need: i128 = 0;
+    let mut freed: i128 = 0;
+    let mut largest_swap = 0u64;
+    for i in &items {
+        match i.action {
+            Action::Copy => {
+                st.new_files += 1;
+                st.new_bytes += i.size;
+                need += i.size as i128;
+            }
+            Action::Overwrite => {
+                st.changed_files += 1;
+                st.changed_bytes += i.size;
+                st.target_newer += (i.why == Why::TargetNewer) as u64;
+                need += i.size as i128 - i.old_size as i128;
+                largest_swap = largest_swap.max(i.old_size);
+            }
+            Action::Delete => {
+                st.delete_files += 1;
+                st.delete_bytes += i.size;
+                freed += i.size as i128;
+            }
+            Action::Rename => st.renamed += 1,
+            Action::CreateDir => st.new_dirs += 1,
+            Action::DeleteDir => st.delete_dirs += 1,
+        }
+    }
+    st.same_files = same.len() as u64;
+
+    let pool = match parallel {
+        Some(n) => (n.clamp(1, 32), n.clamp(1, 32)),
+        None => volume::workers(sv.media, tv.media),
+    };
+    // The old version goes away only once the new one is complete, so both exist for a while.
+    let need = need.max(0) + largest_swap as i128 * pool.1 as i128;
+    let (df, tf) = (st.delete_files, st.target_files);
+    Ok(Plan {
+        source_disk: Binding::of(source),
+        target_disk: Binding::of(target),
+        source: source.to_path_buf(),
+        target: target.to_path_buf(),
+        source_volume: sv,
+        target_volume: tv,
+        workers: pool,
+        same,
+        issues,
+        mass_delete: df > 0 && (first_run || (df >= 10 && df * 4 >= tf) || (st.delete_bytes > 1 << 30 && st.delete_bytes * 4 >= st.target_bytes)),
+        space_needed: need as u64,
+        space_needed_delete_first: (need - freed).max(0) as u64,
+        stats: st,
+        items,
+    })
+}
