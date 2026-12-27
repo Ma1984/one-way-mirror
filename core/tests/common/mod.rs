@@ -2,11 +2,14 @@
 
 use filetime::FileTime;
 use mirror_core::control::Control;
-use mirror_core::exec::{run, Options, Summary};
-use mirror_core::plan::{prepare, Plan};
+use mirror_core::exec::{run, run_with, Options, Summary};
+use mirror_core::plan::{prepare, prepare_with, Plan};
+use mirror_core::sums::Sums;
 use mirror_core::profile::{LastRun, Profile};
 use std::fs;
 use std::path::{Path, PathBuf};
+
+pub const ALL: Options = Options { allow_mass_delete: true, allow_mass_overwrite: true, trust_source: false, delete_first: false };
 
 pub struct Env {
     _tmp: tempfile::TempDir,
@@ -35,12 +38,21 @@ impl Env {
     pub fn exec(&self, plan: &Plan) -> Summary {
         // Whatever a test does, the source must come out untouched.
         let before = tree(&self.src);
-        let s = run(plan, &self.p, Options { allow_mass_delete: true, delete_first: false }, &Control::default()).unwrap();
+        let s = run(plan, &self.p, ALL, &Control::default()).unwrap();
         assert!(before == tree(&self.src), "the source was modified");
         s
     }
     pub fn sync(&self) -> Summary {
         self.exec(&self.plan())
+    }
+    /// Like the program does it: what was read once is remembered.
+    pub fn sync_with(&self, sums: &Sums, opt: Options) -> Summary {
+        let before = tree(&self.src);
+        let ctl = Control::default();
+        let plan = prepare_with(&self.p, sums, &ctl).unwrap();
+        let s = run_with(&plan, &self.p, opt, sums, None, &ctl).unwrap();
+        assert!(before == tree(&self.src), "the source was modified");
+        s
     }
     pub fn assert_mirror(&self) {
         assert_eq!(tree(&self.src), tree(&self.dst));

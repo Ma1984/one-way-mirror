@@ -27,6 +27,8 @@ pub struct Volume {
     pub total: u64,
     /// Root of the volume.
     pub root: PathBuf,
+    /// Can be disconnected, like a USB disk.
+    pub external: bool,
 }
 
 impl Volume {
@@ -95,6 +97,15 @@ pub fn resolve(path: &Path, binding: Option<&Binding>) -> Resolved {
     if path.exists() { Resolved::WrongDisk } else { Resolved::NotConnected }
 }
 
+/// Without the `\\\\?\\` prefix that Windows uses for long paths.
+pub fn shown(p: &Path) -> String {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\\?\UNC\") {
+        Some(r) => format!(r"\\{r}"),
+        None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
+    }
+}
+
 /// Full path, even for a folder that does not exist yet (its parent must).
 pub fn full_path(path: &Path) -> std::io::Result<PathBuf> {
     match std::fs::canonicalize(path) {
@@ -126,6 +137,12 @@ pub fn workers(a: Media, b: Media) -> (usize, usize) {
 }
 
 pub use os::{mounted, volume};
+#[cfg(target_os = "linux")]
+pub use os::device;
+#[cfg(all(unix, not(target_os = "linux")))]
+pub fn device(_: &Path) -> Option<PathBuf> {
+    None
+}
 
 #[cfg(windows)]
 mod os {
@@ -139,6 +156,8 @@ mod os {
 
     const REMOVABLE: u32 = 2;
     const REMOTE: u32 = 4;
+    const BUS_1394: i32 = 4;
+    const BUS_USB: i32 = 7;
     const BUS_SD: i32 = 12;
     const BUS_MMC: i32 = 13;
     const BUS_NVME: i32 = 17;
@@ -173,27 +192,29 @@ mod os {
         unsafe { GetDiskFreeSpaceExW(root.as_ptr(), &mut free, &mut total, null_mut()) };
         let kind = unsafe { GetDriveTypeW(root.as_ptr()) };
         let remote = kind == REMOTE;
+        let (media, usb) = if remote { (Media::Network, false) } else { media(&root, kind) };
         Some(Volume {
             id: (!remote && serial != 0).then(|| format!("{serial:08X}")),
             label: text(&label),
             fs: text(&fs),
-            media: if remote { Media::Network } else { media(&root, kind) },
+            media,
+            external: kind == REMOVABLE || usb,
             free,
             total,
             root: PathBuf::from(text(&root)),
         })
     }
 
-    fn media(root: &[u16], kind: u32) -> Media {
+    fn media(root: &[u16], kind: u32) -> (Media, bool) {
         let mut name = [0u16; 64];
         if unsafe { GetVolumeNameForVolumeMountPointW(root.as_ptr(), name.as_mut_ptr(), 64) } == 0 {
-            return Media::Unknown;
+            return (Media::Unknown, false);
         }
         // The device is opened without the trailing slash; no administrator rights needed.
         let dev = wide(Path::new(text(&name).trim_end_matches('\\')));
         let h = unsafe { CreateFileW(dev.as_ptr(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE, null(), OPEN_EXISTING, 0, null_mut()) };
         if h == INVALID_HANDLE_VALUE {
-            return Media::Unknown;
+            return (Media::Unknown, false);
         }
         let query = |property: i32, out: *mut core::ffi::c_void, len: usize| -> bool {
             let q = STORAGE_PROPERTY_QUERY { PropertyId: property, QueryType: PropertyStandardQuery, AdditionalParameters: [0] };
@@ -212,14 +233,15 @@ mod os {
             .then_some(seek.IncursSeekPenalty);
         unsafe { CloseHandle(h) };
         if kind == REMOVABLE || matches!(bus, Some(BUS_SD) | Some(BUS_MMC)) {
-            return Media::Flash;
+            return (Media::Flash, false);
         }
-        match (seek, bus) {
+        let media = match (seek, bus) {
             (_, Some(BUS_NVME)) => Media::Ssd,
             (Some(false), _) => Media::Ssd,
             (Some(true), _) => Media::Hdd,
             _ => Media::Unknown,
-        }
+        };
+        (media, matches!(bus, Some(BUS_USB) | Some(BUS_1394)))
     }
 
     pub fn mounted() -> Vec<PathBuf> {
@@ -287,6 +309,7 @@ mod os {
             id: by("/dev/disk/by-uuid"),
             label: by("/dev/disk/by-label").unwrap_or_default(),
             media: media(&m),
+            external: disk_of(&m.dev).is_some_and(|d| fs::read_to_string(d.join("removable")).is_ok_and(|s| s.trim() == "1") || d.components().any(|c| c.as_os_str().to_string_lossy().starts_with("usb"))),
             fs: m.fs,
             free,
             total,
@@ -294,15 +317,26 @@ mod os {
         })
     }
 
+    /// The whole disk in /sys.
+    fn disk_of(dev: &str) -> Option<PathBuf> {
+        let dev = fs::canonicalize(dev).ok()?;
+        let sys = fs::canonicalize(Path::new("/sys/class/block").join(dev.file_name()?)).ok()?;
+        // A partition has no "queue" of its own, it belongs to the whole disk.
+        if sys.join("queue").exists() { Some(sys) } else { Some(sys.parent()?.to_path_buf()) }
+    }
+
+    /// The device with the volume of a path, such as /dev/sdb1.
+    pub fn device(path: &Path) -> Option<PathBuf> {
+        let root = volume(path)?.root;
+        mounts().into_iter().rfind(|m| m.root == root && m.dev.starts_with("/dev/")).map(|m| m.dev.into())
+    }
+
     fn media(m: &Mount) -> Media {
         if matches!(m.fs.as_str(), "nfs" | "nfs4" | "cifs" | "smb3" | "9p" | "fuse.sshfs" | "davfs" | "ceph") {
             return Media::Network;
         }
         let get = || -> Option<Media> {
-            let dev = fs::canonicalize(&m.dev).ok()?;
-            let sys = fs::canonicalize(Path::new("/sys/class/block").join(dev.file_name()?)).ok()?;
-            // A partition has no "queue" of its own, it belongs to the whole disk.
-            let disk = if sys.join("queue").exists() { sys } else { sys.parent()?.to_path_buf() };
+            let disk = disk_of(&m.dev)?;
             let read = |f: &str| fs::read_to_string(disk.join(f)).ok().map(|s| s.trim().to_string());
             let name = disk.file_name()?.to_string_lossy().into_owned();
             if read("removable").as_deref() == Some("1") || name.starts_with("mmcblk") {

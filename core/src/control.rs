@@ -28,6 +28,8 @@ pub struct Control {
     pub files_total: AtomicU64,
     pub bytes_done: AtomicU64,
     pub bytes_total: AtomicU64,
+    /// The computer will not fall asleep.
+    pub awake: AtomicBool,
     text: Mutex<(Phase, String)>,
 }
 
@@ -41,6 +43,7 @@ pub struct Progress {
     pub bytes_done: u64,
     pub bytes_total: u64,
     pub paused: bool,
+    pub awake: bool,
 }
 
 impl Control {
@@ -89,6 +92,7 @@ impl Control {
             bytes_done: self.bytes_done.load(Relaxed),
             bytes_total: self.bytes_total.load(Relaxed),
             paused: self.pause.load(Relaxed),
+            awake: self.awake.load(Relaxed),
         }
     }
 }

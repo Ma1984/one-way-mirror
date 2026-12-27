@@ -1,4 +1,4 @@
-import { t, num, size, duration, ago, setLang, getLang } from "./i18n.js";
+import { t, num, size, duration, ago, setLang, getLang, texts } from "./i18n.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -65,11 +65,12 @@ function ask(title, text, yes, no, danger) {
 const state = {
   profiles: [],
   id: null,
-  view: "profile", // profile | busy | preview | result
+  view: "profile", // profile | busy | preview | result | overview | history
   status: null,
   plan: null,
   result: null,
   system: [],
+  after: "nothing", // nothing | eject | shutdown: what to do once the running job ends
 };
 const profile = () => state.profiles.find((p) => p.id === state.id);
 const side = document.getElementById("side");
@@ -82,7 +83,7 @@ function setTheme(v) {
 
 function render() {
   renderSide();
-  ({ profile: renderProfile, busy: renderBusy, preview: renderPreview, result: renderResult })[state.view]();
+  ({ profile: renderProfile, busy: renderBusy, preview: renderPreview, result: renderResult, overview: renderOverview, history: renderHistory })[state.view]();
 }
 
 function show(view) {
@@ -106,17 +107,18 @@ function segment(options, value, pick, label) {
 function renderSide() {
   const busy = state.view === "busy";
   const dark = document.documentElement.dataset.theme === "dark";
-  side.replaceChildren(
+  side.replaceChildren(...[
     h("div.brand", {}, "One Way Mirror"),
+    state.profiles.length > 0 && h("button.profile.all", { "aria-current": String(state.view === "overview"), disabled: busy, onclick: () => show("overview") }, h("b", {}, t("overview"))),
     h("div.profiles" + (busy ? ".locked" : ""), {},
       state.profiles.map((p) =>
-        h("button.profile", { "aria-current": String(p.id === state.id), disabled: busy, onclick: () => open(p.id) },
+        h("button.profile", { "aria-current": String(p.id === state.id && state.view !== "overview"), disabled: busy, onclick: () => open(p.id) },
           h("b", {}, p.name || t("unnamed")),
           h("small" + (p.lastRun && p.lastRun.result !== "ok" ? ".bad" : ""), {}, lastRun(p)))),
       h("button.btn.quiet.add", { disabled: busy, onclick: create }, "+ " + t("newProfile"))),
     h("div.side-foot", {},
       segment([["en", "EN"], ["cs", "CZ"]], getLang(), (l) => { setLang(l); localStorage.lang = l; render(); }, "Language"),
-      segment([[false, t("themeLight")], [true, t("themeDark")]], dark, (d) => { setTheme(d ? "dark" : "light"); renderSide(); }, "Theme")));
+      segment([[false, t("themeLight")], [true, t("themeDark")]], dark, (d) => { setTheme(d ? "dark" : "light"); renderSide(); }, "Theme"))].filter(Boolean));
 }
 
 async function open(id) {
@@ -211,6 +213,7 @@ function renderProfile() {
         h("input.title", { type: "text", value: p.name, placeholder: t("unnamed"), "aria-label": t("profileName"), spellcheck: false,
           onchange: (e) => save({ name: e.target.value.trim() }).then(renderSide),
           onkeydown: (e) => e.key === "Enter" && e.target.blur() }),
+        h("button.btn.quiet.small", { onclick: () => { state.run = null; show("history"); } }, t("history")),
         h("button.btn.quiet.small", {
           onclick: async () => {
             if (!(await ask(t("deleteProfileQ", { name: p.name || t("unnamed") }), t("deleteProfileText"), t("deleteProfile"), t("cancel"), true))) return;
@@ -220,6 +223,7 @@ function renderProfile() {
           },
         }, t("deleteProfile"))),
       h("div.pair", {}, pane("source"), h("div.glass", {}, icon("arrow")), pane("target")),
+      p.lastRun && h("p.dim.checked", {}, lastRun(p) + " · " + checkedText(p)),
       h("div.set", {}, h("b", {}, t("compareBy")), h("div", {},
         segment(["sizeTime", "content"].map((v) => [v, t("cmp_" + v)]), p.compare, (v) => set({ compare: v }), t("compareBy")),
         h("p.hint", {}, t("cmp_" + p.compare + "_hint")))),
@@ -253,6 +257,85 @@ function renderProfile() {
   main.querySelector(".scroll").scrollTop = at;
 }
 
+/* ---------- overview ---------- */
+
+const MONTH = 30 * 86400;
+const old = (at) => !at || Date.now() / 1000 - at > MONTH;
+const checkedText = (p) => (p.checked ? t("checked", { when: ago(p.checked) }) : t("neverChecked"));
+
+function renderOverview() {
+  const place = (p, which, box) => {
+    if (!p[which]) return box.replaceChildren(h("span.dim", {}, t("notChosen")));
+    const s = state.disks?.[p.id]?.[which];
+    const ready = s && (["ok", "moved"].includes(s.state) || (s.state === "missing" && which === "target"));
+    box.replaceChildren(
+      h("span.path", {}, s?.path || p[which]),
+      h("small" + (s && !ready ? ".bad" : ".dim"), {}, !s ? "\u00a0" : ready
+        ? [t("connected"), s.volume?.label, s.volume?.total > 0 && t("freeOf", { free: size(s.volume.free), total: size(s.volume.total) })].filter(Boolean).join(" · ")
+        : t("state_" + s.state + (s.state === "missing" ? "_" + which : ""))));
+  };
+  const rows = state.profiles.map((p) => {
+    const boxes = { source: h("div.place"), target: h("div.place") };
+    const fill = () => { place(p, "source", boxes.source); place(p, "target", boxes.target); };
+    fill();
+    // One disconnected network disk must not hold up the others.
+    invoke("profile_status", { id: p.id }).then((s) => { (state.disks ??= {})[p.id] = s; fill(); }, () => {});
+    const bad = !p.lastRun || p.lastRun.result !== "ok" || old(p.lastRun.at);
+    return h("button.card", { onclick: () => open(p.id) },
+      h("b", {}, p.name || t("unnamed")),
+      h("div.times", {},
+        h("span" + (bad ? ".bad" : ""), {}, lastRun(p)),
+        h("span" + (old(p.checked) ? ".bad" : ""), {}, checkedText(p))),
+      boxes.source, icon("arrow"), boxes.target);
+  });
+  main.replaceChildren(h("div.scroll", {}, h("div.head", {}, h("h1", {}, t("overview"))), h("div.cards", {}, rows)));
+}
+
+/* ---------- history ---------- */
+
+async function renderHistory() {
+  const p = profile();
+  const { id } = p;
+  const back = h("button.btn", { onclick: () => open(id) }, t("back"));
+  const head = (title, ...rest) => h("div.head", {}, h("div", {}, h("h1", {}, title), ...rest));
+  const when = (r) => new Date(r.at * 1000).toLocaleString(getLang(), { dateStyle: "medium", timeStyle: "short" });
+  const numbers = (r) => ["copied", "moved", "overwritten", "deleted"].filter((k) => r[k]).map((k) => t("n_" + k) + " " + num(r[k]))
+    .concat(r.issueCount ? t("issuesTitle", { n: r.issueCount }) : []).join(" · ") || t("noChanges");
+  const result = (r) => h("span.act" + (r.result === "ok" ? ".new" : ".warn"), {}, t("run_" + r.result));
+
+  if (state.run) {
+    const r = state.run;
+    const search = h("input.search", { type: "search", placeholder: t("searchRun"), "aria-label": t("searchRun") });
+    const { list, reload } = pager(search, (offset, limit) => invoke("history_items", { id, run: r.id, search: search.value, offset, limit }), (l) => l.issue
+      ? h("div.item", {}, h("span.act.warn", {}, t("problem")), h("span.path", {}, l.path || "/"), h("span.dim.wide", {}, issueText(l.issue)))
+      : changeRow(l, ""));
+    main.replaceChildren(
+      h("div.preview", {},
+        h("div.head", {}, h("div", {}, h("h1", {}, when(r)), h("p.dim", {}, `${r.source} → ${r.target}`), h("p.dim", {}, numbers(r))), search),
+        list),
+      h("div.foot", {}, h("p", {}, result(r)), h("div.actions", {},
+        h("button.btn", { onclick: () => { state.run = null; renderHistory(); } }, t("allRuns")),
+        h("button.btn.primary", { onclick: () => saveRun(id, r).catch(failed) }, t("saveList")))));
+    reload();
+    return;
+  }
+  main.replaceChildren(h("div.scroll", {}, head(t("history"))), h("div.foot", {}, h("p"), back));
+  const runs = await invoke("list_history", { id });
+  if (state.view !== "history" || state.id !== id || state.run) return;
+  main.replaceChildren(
+    h("div.scroll", {}, head(t("history"), h("p.dim", {}, p.name || t("unnamed"))),
+      runs.length ? h("div.cards", {}, runs.map((r) => h("button.card.run", { onclick: () => { state.run = r; renderHistory(); } },
+        h("b", {}, when(r)), result(r), h("span.dim", {}, numbers(r)))))
+        : h("div.none", {}, t("noRuns"))),
+    h("div.foot", {}, h("p"), back));
+}
+
+function saveRun(id, r) {
+  const day = new Date(r.at * 1000 - new Date(r.at * 1000).getTimezoneOffset() * 60000).toISOString().slice(0, 16).replace("T", " ").replace(":", "-");
+  const name = `${(profile().name || "One Way Mirror").replace(/[\\/:*?"<>|]/g, "_")} ${day}.csv`;
+  return invoke("export_history", { id, run: r.id, name, texts: texts(/^(act|p|r|col)_/) });
+}
+
 /* ---------- running jobs ---------- */
 
 let job = null; // { sync, seenCopy, rate, last, quitting }
@@ -264,12 +347,23 @@ function renderBusy() {
       h("div.percent", { id: "percent" }, "\u00a0"),
       h("div.bar.wait", { id: "bar" }, h("i")),
       h("div.facts", {}, h("span", { id: "left" }), h("span", { id: "right" })),
-      h("div.current", { id: "current" })),
+      h("div.current", { id: "current" }),
+      h("p.dim.awake", { id: "awake" }, "\u00a0"),
+      job.sync && h("div.row", {}, h("span", {}, t("after")), afterChoice())),
     h("div.foot", {}, h("p", {}, job.sync ? "" : t("compareNote")),
       h("div.actions", {},
         job.sync && h("button.btn", { id: "pause", onclick: () => invoke("pause", { on: !job.paused }) }, t("pause")),
         h("button.btn", { onclick: stop }, job.sync ? t("stop") : t("cancel")))));
   if (job.progress) onProgress(job.progress);
+}
+
+function afterChoice() {
+  const box = h("div");
+  const draw = () => box.replaceChildren(segment(
+    ["nothing", state.status?.target?.volume?.external && "eject", "shutdown"].filter(Boolean).map((v) => [v, t("after_" + v)]),
+    state.after, (v) => { state.after = v; draw(); }, t("after")));
+  draw();
+  return box;
 }
 
 async function stop() {
@@ -287,6 +381,10 @@ function onProgress(p) {
   $("phase").textContent = p.paused ? t("paused") : t("ph_" + phase);
   if ($("pause")) $("pause").textContent = t(p.paused ? "resume" : "pause");
   $("current").textContent = p.current;
+  // Give the system a moment to accept the request.
+  job.since ??= performance.now();
+  if (p.awake) $("awake").textContent = t("awake");
+  else if (performance.now() - job.since > 4000) $("awake").textContent = t("notAwake");
 
   const known = p.bytesTotal > 0 || p.filesTotal > 0;
   const part = p.bytesTotal > 0 ? p.bytesDone / p.bytesTotal : p.filesTotal > 0 ? p.filesDone / p.filesTotal : 0;
@@ -324,11 +422,14 @@ async function start(sync, command, args) {
 }
 
 async function compare() {
-  state.plan = state.result = null;
+  state.plan = state.result = state.ejected = null;
   try {
     state.plan = await start(false, "compare", { id: state.id });
+    // Finding both sides identical counts as a check of the content.
+    state.profiles = await invoke("list_profiles");
     state.tab = "all";
     show("preview");
+    notify(t("preview"), t("comparedText"));
   } catch (e) {
     show("profile");
     refreshStatus();
@@ -343,16 +444,51 @@ function failed(e) {
   d.showModal();
 }
 
-async function synchronize(allowMassDelete, deleteFirst) {
+const notify = (title, text) => invoke("notify", { title: `${profile()?.name || "One Way Mirror"}: ${title}`, text }).catch(() => {});
+
+async function synchronize(consent) {
+  state.after = "nothing";
   try {
-    state.result = await start(true, "synchronize", { id: state.id, allowMassDelete, deleteFirst });
+    const r = state.result = await start(true, "synchronize", { id: state.id, consent });
     state.profiles = await invoke("list_profiles");
     show("result");
+    const [, title, text] = verdict(r);
+    notify(title, text);
+    // Not after a run that was stopped or broke off.
+    if (r.remaining == null) return;
+    if (state.after === "eject") ejectDisk();
+    if (state.after === "shutdown") countdown();
   } catch (e) {
     show("profile");
     refreshStatus();
     failed(e);
   }
+}
+
+async function ejectDisk() {
+  state.ejected = null;
+  try {
+    await invoke("eject", { id: state.id });
+    state.ejected = true;
+    notify(t("ejected"), t("ejectedText"));
+  } catch (e) {
+    failed(e);
+  }
+  if (state.view === "result") renderResult();
+}
+
+function countdown() {
+  let left = 60;
+  const text = h("p", {}, t("shutdownText", { n: left }));
+  const d = h("dialog", { onclose: () => { clearInterval(timer); d.remove(); } }, h("h2", {}, t("shutdownTitle")), text,
+    h("div.actions", {}, h("button.btn", { onclick: () => d.close() }, t("cancel")), h("button.btn.primary", { onclick: now }, t("shutdownNow"))));
+  const timer = setInterval(() => { text.textContent = t("shutdownText", { n: --left }); if (left <= 0) now(); }, 1000);
+  function now() {
+    d.close();
+    invoke("shut_down").catch(failed);
+  }
+  document.body.append(d);
+  d.showModal();
 }
 
 /* ---------- preview ---------- */
@@ -374,47 +510,31 @@ function issuesBox(issues, count, open) {
       h("li", {}, copy)));
 }
 
-const group = { copy: "new", createDir: "new", overwrite: "changed", rename: "changed", delete: "delete", deleteDir: "delete" };
+const group = { copy: "new", createDir: "new", move: "moved", overwrite: "changed", rename: "changed", delete: "delete", deleteDir: "delete" };
 const PAGE = 200;
 
-function renderPreview() {
-  const { plan } = state;
-  const s = plan.stats;
-  const changes = s.newFiles + s.newDirs + s.changedFiles + s.renamed + s.deleteFiles + s.deleteDirs;
-  const back = h("button.btn", { onclick: () => open(state.id) }, t("back"));
+function changeRow(i, why) {
+  return h("div.item", {},
+    h("span.act." + group[i.action], {}, t("act_" + i.action)),
+    h("span.path", {}, i.from ? `${i.from} → ${i.path}` : i.path),
+    h("span.dim", {}, why),
+    h("span.size.dim", {}, i.action.endsWith("Dir") || i.action === "rename" ? "" : size(i.size)));
+}
 
-  if (!changes) {
-    main.replaceChildren(
-      h("div.scroll", {},
-        h("div.verdict", {}, icon("check"), h("div", {}, h("h1", {}, t("inSync")), h("p.dim", {}, t("inSyncText")))),
-        issuesBox(plan.issues, plan.issueCount, true)),
-      // Running is still useful here: it verifies the content and records the check.
-      h("div.foot", {}, h("p", {}, t("unchanged") + ": " + num(s.sameFiles)),
-        h("div.actions", {}, back, h("button.btn.primary", { onclick: () => synchronize(false, false) }, t(profile().verify === "all" ? "verify_now" : "check_now")))));
-    return;
-  }
-
+// A list that loads more rows while scrolling. `load(offset, limit)` returns { total, items }.
+function pager(search, load, row) {
   const list = h("div.list", { tabIndex: 0 });
-  const search = h("input.search", { type: "search", placeholder: t("search"), "aria-label": t("search"), oninput: () => { clearTimeout(timer); timer = setTimeout(reload, 200); } });
   let timer, loaded = 0, total = 0, loading = false, version = 0;
-
   async function more() {
     if (loading) return;
     loading = true;
     const v = version;
-    const page = await invoke("plan_items", { group: state.tab, search: search.value, offset: loaded, limit: PAGE });
+    const page = await load(loaded, PAGE);
     if (v !== version) return;
     loading = false;
     total = page.total;
     loaded += page.items.length;
-    list.append(...page.items.map((i) => {
-      const g = group[i.action];
-      return h("div.item", {},
-        h("span.act." + g, {}, t("act_" + i.action)),
-        h("span.path", {}, i.from ? `${i.from} → ${i.path}` : i.path),
-        h("span.dim", {}, t("why_" + i.why)),
-        h("span.size.dim", {}, i.action.endsWith("Dir") || i.action === "rename" ? "" : size(i.size)));
-    }));
+    list.append(...page.items.map(row));
     if (!total) list.append(h("div.none", {}, t("noMatch")));
   }
   function reload() {
@@ -428,6 +548,29 @@ function renderPreview() {
   list.addEventListener("scroll", () => {
     if (loaded < total && list.scrollTop + list.clientHeight > list.scrollHeight - 600) more();
   });
+  search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(reload, 200); });
+  return { list, reload };
+}
+
+function renderPreview() {
+  const { plan } = state;
+  const s = plan.stats;
+  const changes = s.newFiles + s.newDirs + s.movedFiles + s.changedFiles + s.renamed + plan.suspectCount + s.deleteFiles + s.deleteDirs;
+  const back = h("button.btn", { onclick: () => open(state.id) }, t("back"));
+
+  if (!changes) {
+    main.replaceChildren(
+      h("div.scroll", {},
+        h("div.verdict", {}, icon("check"), h("div", {}, h("h1", {}, t("inSync")), h("p.dim", {}, t("inSyncText")))),
+        issuesBox(plan.issues, plan.issueCount, true)),
+      // Running is still useful here: it verifies the content and records the check.
+      h("div.foot", {}, h("p", {}, t("unchanged") + ": " + num(s.sameFiles)),
+        h("div.actions", {}, back, h("button.btn.primary", { onclick: () => synchronize({}) }, t(profile().verify === "all" ? "verify_now" : "check_now")))));
+    return;
+  }
+
+  const search = h("input.search", { type: "search", placeholder: t("search"), "aria-label": t("search") });
+  const { list, reload } = pager(search, (offset, limit) => invoke("plan_items", { group: state.tab, search: search.value, offset, limit }), (i) => changeRow(i, t("why_" + i.why)));
 
   const tab = (key, n, detail) => h("button.tab." + key + (n || detail ? "" : ".zero"), {
     "aria-pressed": String(state.tab === key),
@@ -442,50 +585,66 @@ function renderPreview() {
   const short = plan.spaceNeeded > plan.free;
   const helps = short && plan.spaceNeededDeleteFirst <= plan.free;
   const consent = plan.massDelete && h("input", { type: "checkbox", onchange: check });
+  const overwrite = plan.massOverwrite && h("input", { type: "checkbox", onchange: check });
+  const trust = plan.suspectCount > 0 && h("input", { type: "checkbox" });
   const first = helps && h("input", { type: "checkbox", onchange: check });
-  const go = h("button.btn.primary", { onclick: () => synchronize(!!consent?.checked, !!first?.checked) }, t("sync"));
+  const go = h("button.btn.primary", { onclick: () => synchronize({ massDelete: !!consent?.checked, massOverwrite: !!overwrite?.checked, trustSource: !!trust?.checked, deleteFirst: !!first?.checked }) }, t("sync"));
   function check() {
-    go.disabled = (consent && !consent.checked) || (short && !first?.checked);
+    go.disabled = (consent && !consent.checked) || (overwrite && !overwrite.checked) || (short && !first?.checked);
   }
   check();
 
   main.replaceChildren(
     h("div.preview", {},
       h("div.head", {}, h("div", {}, h("h1", {}, t("preview")), h("p.dim", {}, `${plan.source} → ${plan.target}`)), search),
-      h("div.tabs", {},
+      h("div.tabs" + (s.movedFiles ? ".five" : ""), {},
         tab("new", s.newFiles, join(s.newBytes && size(s.newBytes), s.newDirs && t("folders", { n: s.newDirs }))),
+        s.movedFiles > 0 && tab("moved", s.movedFiles, size(s.movedBytes)),
         tab("changed", s.changedFiles, join(s.changedBytes && size(s.changedBytes), s.renamed && t("renames", { n: s.renamed }))),
         tab("delete", s.deleteFiles, join(s.deleteBytes && size(s.deleteBytes), s.deleteDirs && t("folders", { n: s.deleteDirs }))),
         h("div.tab.zero", {}, h("small", {}, t("unchanged")), h("strong", {}, num(s.sameFiles)), h("small"))),
       s.targetNewer > 0 && h("div.box", {}, t("targetNewer", { n: s.targetNewer })),
       short && h("div.box", {}, h("b", {}, t("noSpace", { size: size(plan.spaceNeeded - plan.free) })),
         helps && h("p", {}, t("noSpaceDelete")), helps && h("label.check", {}, first, h("span", {}, t("deleteFirst")))),
+      plan.suspectCount > 0 && h("div.box.delete", {}, h("p", {}, h("b", {}, t("suspects", { n: plan.suspectCount }))), h("p", {}, t("suspectsText")),
+        h("ul.suspects", {}, plan.suspects.map((i) => h("li", {}, i.path, h("span.dim", {}, " · " + t("why_" + i.why)))),
+          plan.suspectCount > plan.suspects.length && h("li.dim", {}, t("issuesMore", { n: num(plan.suspects.length) }))),
+        h("label.check", {}, trust, h("span", {}, t("trustSource")))),
+      plan.massOverwrite && h("div.box.delete", {}, h("p", {}, h("b", {}, t("overwriteMany"))),
+        h("label.check", {}, overwrite, h("span", {}, t("consentOverwrite", { n: s.changedFiles, size: size(s.changedBytes) })))),
       plan.massDelete && h("div.box.delete", {}, h("p", {}, h("b", {}, t(plan.firstRun ? "consentFirst" : "consentMany"))),
         h("label.check", {}, consent, h("span", {}, t("consent", { n: s.deleteFiles, size: size(s.deleteBytes) })))),
       issuesBox(plan.issues, plan.issueCount, false),
-      list),
+      changes > plan.suspectCount && list),
     h("div.foot", {}, h("p", {}, t("toCopy", { size: size(s.newBytes + s.changedBytes) })), h("div.actions", {}, back, go)));
   reload();
 }
 
 /* ---------- result ---------- */
 
-function renderResult() {
-  const r = state.result;
+function verdict(r) {
   let kind = "ok", title = t("res_ok"), text = t("res_ok_text");
   if (r.cancelled) [kind, title, text] = ["incomplete", t("res_cancelled"), t("res_cancelled_text")];
   else if (r.stopped) [kind, title, text] = ["incomplete", t("res_stopped"), errorText(r.stopped)];
   else if (r.remaining > 0) [kind, title, text] = ["issues", t("res_issues"), t("res_diff", { n: r.remaining })];
   else if (r.issueCount) [kind, title, text] = ["issues", t("res_issues"), t("res_issues_text")];
+  return [kind, title, text];
+}
+
+function renderResult() {
+  const r = state.result;
+  const [kind, title, text] = verdict(r);
+  const canEject = state.status?.target?.volume?.external && !state.ejected;
   const n = (key, value) => h("div", {}, h("strong", {}, value), h("span", {}, t("n_" + key)));
   main.replaceChildren(
     h("div.scroll", {},
       h("div.verdict." + kind, { role: "status" }, icon(kind === "ok" ? "check" : "alert"), h("div", {}, h("h1", {}, title), h("p.dim", {}, text))),
       h("div.numbers", {},
-        n("copied", num(r.copied)), n("overwritten", num(r.overwritten)), n("deleted", num(r.deleted)),
+        n("copied", num(r.copied)), r.moved > 0 && n("moved", num(r.moved)), n("overwritten", num(r.overwritten)), n("deleted", num(r.deleted)),
         n("verified", num(r.verified)), n("bytes", size(r.bytes)), n("time", duration(r.seconds))),
       issuesBox(r.issues, r.issueCount, true)),
-    h("div.foot", {}, h("p"), h("div.actions", {},
+    h("div.foot", {}, h("p", { role: "status" }, state.ejected ? t("ejectedText") : ""), h("div.actions", {},
+      canEject && h("button.btn", { onclick: ejectDisk }, t("after_eject")),
       h("button.btn", { onclick: compare }, t("again")),
       h("button.btn.primary", { onclick: () => open(state.id) }, t("done")))));
 }
@@ -505,7 +664,7 @@ listen("close-requested", async () => {
   }
 });
 // The disk may have been plugged in while the window was in the background.
-window.addEventListener("focus", () => state.view === "profile" && refreshStatus());
+window.addEventListener("focus", () => (state.view === "profile" ? refreshStatus() : state.view === "overview" && renderOverview()));
 
 [state.profiles, state.system] = await Promise.all([invoke("list_profiles"), invoke("system_patterns")]);
 const wanted = state.profiles.find((p) => p.id === localStorage.last) ?? state.profiles[0];

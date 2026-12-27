@@ -45,6 +45,8 @@ pub struct Profile {
     /// Files copied at once; `None` = decided by the disks.
     pub parallel: Option<usize>,
     pub last_run: Option<LastRun>,
+    /// When the content of all files was last checked, Unix time in seconds.
+    pub checked: Option<u64>,
 }
 
 impl Default for Profile {
@@ -62,6 +64,7 @@ impl Default for Profile {
             excludes: Vec::new(),
             parallel: None,
             last_run: None,
+            checked: None,
         }
     }
 }

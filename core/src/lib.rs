@@ -7,10 +7,13 @@
 pub mod control;
 pub mod exec;
 pub mod filter;
+pub mod history;
 pub mod io;
 pub mod plan;
+pub mod power;
 pub mod profile;
 pub mod scan;
+pub mod sums;
 pub mod volume;
 
 use serde::Serialize;
@@ -53,6 +56,7 @@ impl From<&std::io::Error> for Reason {
         }
         match e.kind() {
             K::PermissionDenied => Reason::Denied,
+            K::ResourceBusy => Reason::InUse,
             K::NotFound => Reason::NotFound,
             K::StorageFull => Reason::DiskFull,
             K::ReadOnlyFilesystem => Reason::ReadOnlyDisk,
@@ -89,8 +93,12 @@ pub enum Problem {
     /// Not deleted: the item has appeared in the source since the preview.
     BackInSource,
     CompareFailed,
-    /// Same size and time but different content.
+    /// Same size and time but different content, and nobody knows which side is right.
     ContentDiffers,
+    /// The copy went bad; the source is as it was when it was last read.
+    TargetDamaged,
+    /// The source has different content than when it was last read, although its size and time are the same.
+    SourceDamaged,
 }
 
 /// A file or folder the program could not handle.
@@ -133,6 +141,10 @@ pub enum Error {
     /// The source has no files but the target does.
     EmptySource,
     MassDeleteNotConfirmed,
+    MassOverwriteNotConfirmed,
+    EjectFailed {
+        reason: Reason,
+    },
     DiskChanged,
     NotEnoughSpace { missing: u64 },
     CannotCreateTarget { reason: Reason },

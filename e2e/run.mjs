@@ -27,6 +27,10 @@ put(src, "notes.txt", "v2");
 put(dst, "notes.txt", "version 1", 1.69e9);
 put(src, "edited.txt", "old");
 put(dst, "edited.txt", "newer", 1.75e9);
+for (let i = 0; i < 5; i++) {
+  put(src, `Renamed trip/clip ${i}.mov`, Buffer.alloc(300000 + i, 7), 1.71e9 + i);
+  put(dst, `Trip/clip ${i}.mov`, Buffer.alloc(300000 + i, 7), 1.71e9 + i);
+}
 for (let i = 0; i < 14; i++) put(dst, `old/scan ${i}.pdf`, Buffer.alloc(200000));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -157,7 +161,7 @@ try {
   await until("IMG_1000.jpg");
   await shot("preview");
   check(await js("return document.querySelector('.foot .primary').disabled"), "synchronizing waits for consent to delete");
-  check((await command("synchronize", { id, allowMassDelete: false, deleteFirst: false })).err?.code === "massDeleteNotConfirmed", "the backend insists on consent too");
+  check((await command("synchronize", { id, consent: {} })).err?.code === "massDeleteNotConfirmed", "the backend insists on consent too");
   check(fs.existsSync(path.join(dst, "old")), "nothing deleted so far");
   await js("const l = document.querySelector('.list'); l.scrollTop = l.scrollHeight");
   let rows = 0;
@@ -169,13 +173,77 @@ try {
   await click("Compare");
   await until("I understand that 14 files");
   await js("document.querySelector('.box.delete input').click()");
+  check((await text()).includes("Moved"), "a renamed folder is recognized");
+  // The run may be over before the test gets to look.
+  await js("setInterval(() => { const a = document.getElementById('awake')?.innerText.trim(); if (a) window.__awake = a; }, 20)");
   await click("Synchronize");
+  await until("When it is done");
+  await click("Shut down the computer");
+  await shot("running");
+  await until("about to shut down", 120000);
+  const awake = await js("return window.__awake ?? ''");
+  console.log("awake:", awake);
+  if (win) check(awake.includes("will not fall asleep"), "the computer is kept awake");
+  await shot("shutdown");
+  await click("Cancel");
+  check(!fs.existsSync(path.join(dir, "config", "shutdown")), "shutting down can be cancelled");
   await until("Compare again", 120000);
   await shot("result");
   check((await text()).includes("The target is an exact copy"), "result: exact copy");
   const list = (d) => fs.readdirSync(d, { recursive: true }).sort().join("\n");
   check(list(src) === list(dst), "both folders hold the same names");
   check(fs.readFileSync(path.join(dst, "edited.txt"), "utf8") === "old", "the source always wins");
+
+  check((await text()).includes("moved"), "result: the renamed folder was moved");
+
+  const notice = await command("notify", { title: "Photos", text: "Test" });
+  console.log("notification:", JSON.stringify(notice));
+  if (win) check(!notice.err, "Windows accepts the notification");
+
+  await click("Done");
+  await click("History");
+  await until("Exact copy");
+  await shot("history");
+  await js("document.querySelector('.card.run').click()");
+  await until("Trip/clip 0.mov".replaceAll("/", path.sep));
+  await shot("history-run");
+  await click("All runs");
+  await until("Exact copy");
+  await click("Overview");
+  await until("Connected");
+  await shot("overview");
+  await js("document.querySelector('.card').click()");
+  await until("free of");
+
+  // The disk with the source goes bad: same size, same time, another content.
+  const good = fs.readFileSync(path.join(src, "2025/Léto 1/IMG_1001.jpg"));
+  put(src, "2025/Léto 1/IMG_1001.jpg", Buffer.concat([Buffer.from("damaged"), good.subarray(7)]));
+  await click("Content");
+  await sleep(300);
+  await click("Compare");
+  await until("1 file has different content");
+  await shot("damaged-source");
+  await click("Synchronize");
+  await until("Done, with exceptions", 60000);
+  check(fs.readFileSync(path.join(dst, "2025/Léto 1/IMG_1001.jpg")).equals(good), "a damaged source does not replace the good copy");
+  put(src, "2025/Léto 1/IMG_1001.jpg", good);
+  await click("Compare again");
+  await until("Already identical", 60000);
+  await click("Back to profile");
+  await until("All content checked");
+  await click("Size and time");
+
+  // Everything changes at once, as after a virus.
+  for (let i = 0; i < 300; i++) put(src, `2025/Léto ${i % 7}/IMG_${1000 + i}.jpg`, "encrypted " + i, 1.72e9);
+  await sleep(300);
+  await click("Compare");
+  await until("overwrites a large part");
+  await shot("mass-overwrite");
+  check(await js("return document.querySelector('.foot .primary').disabled"), "synchronizing waits for consent to overwrite");
+  check((await command("synchronize", { id, consent: { massDelete: true } })).err?.code === "massOverwriteNotConfirmed", "the backend insists on it too");
+  await js("document.querySelector('.box.delete input').click()");
+  await click("Synchronize");
+  await until("Compare again", 60000);
 
   await click("CZ");
   await until("Cíl je přesná kopie");
@@ -185,6 +253,11 @@ try {
   await click("Zpět na profil");
   await until("volno");
   await shot("czech-dark");
+  await click("Přehled");
+  await until("Připojeno");
+  await shot("czech-overview");
+  await js("document.querySelector('.card').click()");
+  await until("volno");
 
   fs.renameSync(src, src + "2");
   fs.mkdirSync(src);

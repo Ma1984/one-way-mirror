@@ -3,13 +3,17 @@
 use mirror_core::control::Control;
 use mirror_core::exec::{self, Options, Summary};
 use mirror_core::filter::{Filter, SYSTEM_PATTERNS};
-use mirror_core::plan::{prepare, Action, Plan, Stats, Why};
-use mirror_core::profile::{LastRun, Profile, Store};
-use mirror_core::volume::{self, Binding, Resolved, Volume};
+use mirror_core::history::{self, Journal, Line, Record};
+use mirror_core::plan::{prepare_with, Action, Item, Plan, Stats, Why};
+use mirror_core::power;
+use mirror_core::profile::{Compare, LastRun, Profile, Store};
+use mirror_core::sums::{self, Sums};
+use mirror_core::volume::{self, shown, Binding, Resolved, Volume};
 use mirror_core::{Error, Issue};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,7 +30,11 @@ fn internal(e: impl ToString) -> Fail {
     json!({ "code": "internal", "text": e.to_string() })
 }
 
+mod notice;
+
 struct App {
+    /// Everything the program remembers.
+    dir: PathBuf,
     store: Store,
     profiles: Mutex<Vec<Profile>>,
     /// Result of the last comparison and the profile it belongs to.
@@ -38,6 +46,16 @@ struct App {
 impl App {
     fn profile(&self, id: &str) -> Result<Profile, Fail> {
         self.profiles.lock().unwrap().iter().find(|p| p.id == id).cloned().ok_or_else(|| internal("unknown profile"))
+    }
+
+    /// Lets a job use the remembered checksums and saves what it has learned, even when it was stopped.
+    fn with_sums<T>(dir: &Path, id: &str, work: impl FnOnce(&Sums) -> T) -> T {
+        let file = sums::file_name(dir, id);
+        let sums = Sums::load(&file);
+        let result = work(&sums);
+        // Without them the program only knows less next time.
+        let _ = sums.save(&file);
+        result
     }
 
     /// Changes the list on disk first, so that the UI never shows something unsaved.
@@ -75,6 +93,10 @@ fn save_profile(app: State<App>, mut profile: Profile) -> Result<Profile, Fail> 
     // With different folders the next run is a first run again, including its deletion check.
     let same = old.source == profile.source && old.target == profile.target;
     profile.last_run = if same { old.last_run } else { None };
+    profile.checked = if same { old.checked } else { None };
+    if old.source != profile.source && !old.id.is_empty() {
+        let _ = std::fs::remove_file(sums::file_name(&app.dir, &old.id));
+    }
     bind(&mut profile);
     let saved = profile.clone();
     app.update(|list| match list.iter_mut().find(|p| p.id == profile.id) {
@@ -97,7 +119,7 @@ fn bind(p: &mut Profile) {
 #[tauri::command(async)]
 fn accept_disks(app: State<App>, id: String) -> Result<(), Fail> {
     let mut p = app.profile(&id)?;
-    (p.source_disk, p.target_disk, p.last_run) = (None, None, None);
+    (p.source_disk, p.target_disk, p.last_run, p.checked) = (None, None, None, None);
     bind(&mut p);
     app.update(|list| {
         if let Some(old) = list.iter_mut().find(|x| x.id == id) {
@@ -108,7 +130,9 @@ fn accept_disks(app: State<App>, id: String) -> Result<(), Fail> {
 
 #[tauri::command(async)]
 fn delete_profile(app: State<App>, id: String) -> Result<(), Fail> {
-    app.update(|list| list.retain(|p| p.id != id))
+    app.update(|list| list.retain(|p| p.id != id))?;
+    history::forget(&app.dir, &id);
+    Ok(())
 }
 
 #[tauri::command(async)]
@@ -160,15 +184,6 @@ fn folder_status(path: &str, disk: Option<&Binding>) -> FolderStatus {
     FolderStatus { state, path: shown(&at), volume }
 }
 
-/// Without the `\\?\` prefix that Windows uses for long paths.
-fn shown(p: &Path) -> String {
-    let s = p.to_string_lossy();
-    match s.strip_prefix(r"\\?\UNC\") {
-        Some(r) => format!(r"\\{r}"),
-        None => s.strip_prefix(r"\\?\").unwrap_or(&s).to_string(),
-    }
-}
-
 #[tauri::command(async)]
 fn profile_status(app: State<App>, id: String) -> Result<ProfileStatus, Fail> {
     let p = app.profile(&id)?;
@@ -188,6 +203,10 @@ struct PlanView {
     issues: Vec<Issue>,
     issue_count: usize,
     mass_delete: bool,
+    mass_overwrite: bool,
+    /// Files whose source may be damaged.
+    suspects: Vec<ItemView>,
+    suspect_count: usize,
     first_run: bool,
     free: u64,
     space_needed: u64,
@@ -234,7 +253,16 @@ async fn compare(handle: AppHandle, id: String) -> Result<PlanView, Fail> {
         app.profile(&id)?
     };
     let first_run = p.last_run.is_none();
-    let plan = Arc::new(job(&handle, move |ctl| prepare(&p, ctl)).await?);
+    let by_content = p.compare == Compare::Content;
+    let (dir, owner) = (handle.state::<App>().dir.clone(), id.clone());
+    let plan = Arc::new(job(&handle, move |ctl| App::with_sums(&dir, &owner, |sums| prepare_with(&p, sums, ctl))).await?);
+    if by_content && plan.items.is_empty() && plan.suspects.is_empty() && plan.issues.is_empty() {
+        let _ = handle.state::<App>().update(|list| {
+            if let Some(p) = list.iter_mut().find(|p| p.id == id) {
+                p.checked = Some(now());
+            }
+        });
+    }
     let view = PlanView {
         source: shown(&plan.source),
         target: shown(&plan.target),
@@ -242,6 +270,9 @@ async fn compare(handle: AppHandle, id: String) -> Result<PlanView, Fail> {
         issues: plan.issues.iter().take(MAX_ISSUES).cloned().collect(),
         issue_count: plan.issues.len(),
         mass_delete: plan.mass_delete,
+        mass_overwrite: plan.mass_overwrite,
+        suspects: plan.suspects.iter().take(MAX_ISSUES).map(ItemView::of).collect(),
+        suspect_count: plan.suspects.len(),
         first_run,
         free: plan.target_volume.free,
         space_needed: plan.space_needed,
@@ -263,20 +294,38 @@ struct ItemView {
     old_size: u64,
 }
 
-#[derive(Serialize)]
-struct Page {
-    total: usize,
-    items: Vec<ItemView>,
+impl ItemView {
+    fn of(i: &Item) -> ItemView {
+        ItemView {
+            action: i.action,
+            why: i.why,
+            path: i.rel.to_string_lossy().into_owned(),
+            from: i.from.as_ref().map(|f| f.to_string_lossy().into_owned()),
+            size: i.size,
+            old_size: i.old_size,
+        }
+    }
 }
 
-/// One page of the preview. `group` is "all", "new", "changed" or "delete".
+#[derive(Serialize)]
+struct Page<T> {
+    total: usize,
+    items: Vec<T>,
+}
+
+fn now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
+}
+
+/// One page of the preview. `group` is "all", "new", "moved", "changed" or "delete".
 #[tauri::command(async)]
-fn plan_items(app: State<App>, group: String, search: String, offset: usize, limit: usize) -> Page {
+fn plan_items(app: State<App>, group: String, search: String, offset: usize, limit: usize) -> Page<ItemView> {
     let Some((_, plan)) = app.plan.lock().unwrap().clone() else { return Page { total: 0, items: vec![] } };
     let needle = search.to_lowercase();
     let hits = plan.items.iter().filter(|i| {
         let g = match i.action {
             Action::Copy | Action::CreateDir => "new",
+            Action::Move => "moved",
             Action::Overwrite | Action::Rename => "changed",
             Action::Delete | Action::DeleteDir => "delete",
         };
@@ -286,23 +335,26 @@ fn plan_items(app: State<App>, group: String, search: String, offset: usize, lim
     let mut page = Page { total: 0, items: Vec::new() };
     for i in hits {
         if page.total >= offset && page.items.len() < limit {
-            page.items.push(ItemView {
-                action: i.action,
-                why: i.why,
-                path: i.rel.to_string_lossy().into_owned(),
-                from: i.from.as_ref().map(|f| f.to_string_lossy().into_owned()),
-                size: i.size,
-                old_size: i.old_size,
-            });
+            page.items.push(ItemView::of(i));
         }
         page.total += 1;
     }
     page
 }
 
+/// What the user agreed to in the preview.
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+struct Consent {
+    mass_delete: bool,
+    mass_overwrite: bool,
+    trust_source: bool,
+    delete_first: bool,
+}
+
 /// Carries out exactly the plan the user has seen.
 #[tauri::command]
-async fn synchronize(handle: AppHandle, id: String, allow_mass_delete: bool, delete_first: bool) -> Result<Summary, Fail> {
+async fn synchronize(handle: AppHandle, id: String, consent: Consent) -> Result<Summary, Fail> {
     let (p, plan) = {
         let app = handle.state::<App>();
         let plan = app.plan.lock().unwrap().clone();
@@ -311,20 +363,36 @@ async fn synchronize(handle: AppHandle, id: String, allow_mass_delete: bool, del
             _ => return Err(internal("compare first")),
         }
     };
-    let mut s = job(&handle, move |ctl| exec::run(&plan, &p, Options { allow_mass_delete, delete_first }, ctl)).await?;
+    let options = Options {
+        allow_mass_delete: consent.mass_delete,
+        allow_mass_overwrite: consent.mass_overwrite,
+        trust_source: consent.trust_source,
+        delete_first: consent.delete_first,
+    };
+    let (dir, owner) = (handle.state::<App>().dir.clone(), id.clone());
+    let mut s = job(&handle, move |ctl| {
+        // No room for a history is no reason to skip a backup.
+        let journal = Journal::start(&dir, &owner, &plan.source, &plan.target).ok();
+        let done = App::with_sums(&dir, &owner, |sums| exec::run_with(&plan, &p, options, sums, journal.as_ref(), ctl));
+        match (&done, journal) {
+            (Ok(s), Some(j)) => j.finish(s, history::result(s.remaining, &s.issues)),
+            (Err(_), Some(j)) => j.discard(),
+            _ => {}
+        }
+        done
+    })
+    .await?;
     // A refused run changed nothing and keeps its preview; a finished one has used it up.
     *handle.state::<App>().plan.lock().unwrap() = None;
-    let result = match (s.remaining, s.issues.is_empty()) {
-        (Some(0), true) => "ok",
-        (Some(_), _) => "issues",
-        (None, _) => "incomplete",
-    };
-    let at = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+    let (result, at) = (history::result(s.remaining, &s.issues), now());
     let _ = handle.state::<App>().update(|list| {
         if let Some(p) = list.iter_mut().find(|p| p.id == id) {
             // An unfinished first run stays a first run.
             if s.remaining.is_some() || p.last_run.is_some() {
                 p.last_run = Some(LastRun { at, result: result.into() });
+            }
+            if s.all_checked {
+                p.checked = Some(at);
             }
         }
     });
@@ -347,6 +415,86 @@ fn pause(app: State<App>, on: bool) {
     }
 }
 
+#[tauri::command(async)]
+fn list_history(app: State<App>, id: String) -> Vec<Record> {
+    history::list(&app.dir, &id)
+}
+
+/// One page of what a run did.
+#[tauri::command(async)]
+fn history_items(app: State<App>, id: String, run: String, search: String, offset: usize, limit: usize) -> Page<Line> {
+    let needle = search.to_lowercase();
+    let mut lines = history::lines(&app.dir, &id, &run);
+    lines.retain(|l| needle.is_empty() || l.path.to_lowercase().contains(&needle));
+    Page { total: lines.len(), items: lines.into_iter().skip(offset).take(limit).collect() }
+}
+
+/// Saves what a run did as a table. `texts` holds the UI's names of actions and problems.
+#[tauri::command(async)]
+fn export_history(handle: AppHandle, id: String, run: String, name: String, texts: HashMap<String, String>) -> Result<bool, Fail> {
+    let mut d = handle.dialog().file().set_file_name(name).add_filter("CSV", &["csv"]);
+    if let Some(w) = handle.get_webview_window("main") {
+        d = d.set_parent(&w);
+    }
+    let Some(to) = d.blocking_save_file().and_then(|f| f.into_path().ok()) else { return Ok(false) };
+    let get = |k: String| texts.get(&k).cloned().unwrap_or(k);
+    let text = |l: &Line| match (&l.action, &l.issue) {
+        (Some(a), _) => get(format!("act_{a}")),
+        (None, Some(i)) => {
+            let what = get(format!("p_{}", i["problem"].as_str().unwrap_or_default()));
+            match i["reason"]["code"].as_str() {
+                Some("other") => format!("{what} ({})", i["reason"]["text"].as_str().unwrap_or_default()),
+                Some(r) => format!("{what} ({})", get(format!("r_{r}"))),
+                None => what,
+            }
+        }
+        _ => String::new(),
+    };
+    let head = ["col_what", "col_path", "col_from", "col_bytes"].map(|k| get(k.into()));
+    let lines = history::lines(&handle.state::<App>().dir, &id, &run);
+    history::export(&lines, [&head[0], &head[1], &head[2], &head[3]], text, &to).map_err(internal)?;
+    Ok(true)
+}
+
+/// Tells the user that a job is over, unless they are looking at the window. Returns whether it did.
+#[tauri::command(async)]
+fn notify(handle: AppHandle, title: String, text: String) -> Result<bool, Fail> {
+    if let Some(w) = handle.get_webview_window("main") {
+        // Tests want to see the message in any case.
+        if w.is_focused().unwrap_or(false) && std::env::var_os("OWM_CONFIG_DIR").is_none() {
+            return Ok(false);
+        }
+        let _ = w.request_user_attention(Some(tauri::UserAttentionType::Informational));
+    }
+    notice::show(&title, &text).map(|_| true).map_err(internal)
+}
+
+/// Lets the user unplug the disk with the target.
+#[tauri::command(async)]
+fn eject(app: State<App>, id: String) -> Result<(), Fail> {
+    if app.job.lock().unwrap().is_some() {
+        return Err(internal("a job is running"));
+    }
+    let p = app.profile(&id)?;
+    let target = folder_status(&p.target, p.target_disk.as_ref());
+    if !target.volume.is_some_and(|v| v.external) {
+        return Err(internal("not an external disk"));
+    }
+    power::eject(Path::new(&target.path)).map_err(|e| fail(Error::EjectFailed { reason: (&e).into() }))
+}
+
+#[tauri::command(async)]
+fn shut_down(app: State<App>) -> Result<(), Fail> {
+    if app.job.lock().unwrap().is_some() {
+        return Err(internal("a job is running"));
+    }
+    // Tests must not turn their computer off.
+    if std::env::var_os("OWM_CONFIG_DIR").is_some() {
+        return std::fs::write(app.dir.join("shutdown"), "").map_err(internal);
+    }
+    power::shut_down().map_err(internal)
+}
+
 #[tauri::command]
 fn quit(handle: AppHandle) {
     handle.exit(0);
@@ -357,14 +505,14 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             // The override keeps automated tests away from real profiles.
-            let dir = match std::env::var_os("OWM_CONFIG_DIR") {
+            let dir: PathBuf = match std::env::var_os("OWM_CONFIG_DIR") {
                 Some(d) => d.into(),
                 None => app.path().app_config_dir()?,
             };
             let store = Store::new(&dir);
             // Starting with an empty list would overwrite a damaged file on the first save.
             let profiles = store.load()?;
-            app.manage(App { store, profiles: Mutex::new(profiles), plan: Mutex::new(None), job: Mutex::new(None) });
+            app.manage(App { dir, store, profiles: Mutex::new(profiles), plan: Mutex::new(None), job: Mutex::new(None) });
             let config = app.config().app.windows[0].clone();
             let mut window = WebviewWindowBuilder::from_config(app.handle(), &config)?;
             // Automated tests open a debugging port this way; only WebView2 on Windows uses it.
@@ -384,7 +532,8 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             list_profiles, system_patterns, save_profile, accept_disks, delete_profile, pick_folder, profile_status,
-            compare, plan_items, synchronize, cancel, pause, quit
+            compare, plan_items, synchronize, cancel, pause, list_history, history_items, export_history, notify,
+            eject, shut_down, quit
         ])
         .run(tauri::generate_context!())
         .expect("failed to start");

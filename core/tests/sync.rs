@@ -80,7 +80,7 @@ fn source_lost_after_preview_deletes_nothing() {
     let plan = e.plan();
     fs::rename(&e.src, e.src.with_file_name("unplugged")).unwrap();
     // The run either refuses to start or stops right away.
-    if let Ok(s) = run(&plan, &e.p, Options { allow_mass_delete: true, delete_first: true }, &Control::default()) {
+    if let Ok(s) = run(&plan, &e.p, Options { delete_first: true, ..ALL }, &Control::default()) {
         assert!(s.stopped.is_some());
         assert_eq!(s.deleted, 0);
     }
@@ -185,7 +185,8 @@ fn time_and_content_comparison() {
     assert_eq!(s.issues[0].path, "same time");
     assert_eq!(s.issues[0].problem, Problem::ContentDiffers);
     e.p.compare = Compare::Content;
-    let s = e.sync();
+    // Which side is right is up to the user.
+    let s = run(&e.plan(), &e.p, Options { trust_source: true, ..ALL }, &Control::default()).unwrap();
     assert_eq!((s.overwritten, s.remaining), (1, Some(0)));
     assert_eq!(fs::read(e.dst.join("same time")).unwrap(), b"AAAA");
 }
@@ -300,7 +301,7 @@ mod unix {
         let e = Env::new();
         put(&e.src, "a", b"1", T);
         put(&e.dst, "A", b"1", T);
-        assert_eq!(e.plan().items.iter().filter(|i| i.action == Action::Delete).count(), 1);
+        assert_eq!(e.plan().items.iter().filter(|i| i.action == Action::Move).count(), 1);
         e.sync();
         e.assert_mirror();
     }

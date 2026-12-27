@@ -198,29 +198,3 @@ pub fn make_writable(_path: &Path) {
     let _ = set_attributes(_path, 0);
 }
 
-/// Keeps the computer awake for as long as it lives.
-pub struct KeepAwake;
-impl KeepAwake {
-    pub fn new() -> Self {
-        #[cfg(windows)]
-        unsafe {
-            use windows_sys::Win32::System::Power::*;
-            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
-        }
-        KeepAwake
-    }
-}
-impl Default for KeepAwake {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl Drop for KeepAwake {
-    fn drop(&mut self) {
-        #[cfg(windows)]
-        unsafe {
-            use windows_sys::Win32::System::Power::*;
-            SetThreadExecutionState(ES_CONTINUOUS);
-        }
-    }
-}

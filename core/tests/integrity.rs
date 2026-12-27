@@ -8,8 +8,9 @@ mod common;
 use common::*;
 use filetime::FileTime;
 use mirror_core::control::Control;
-use mirror_core::exec::{run, Options};
-use mirror_core::plan::prepare;
+use mirror_core::exec::{run, run_with, Options};
+use mirror_core::plan::{prepare, prepare_with, Why};
+use mirror_core::sums::Sums;
 use mirror_core::profile::{Compare, Profile, Verify};
 use mirror_core::Problem;
 use std::collections::HashMap;
@@ -41,8 +42,6 @@ impl Rng {
         v
     }
 }
-
-const ALL: Options = Options { allow_mass_delete: true, delete_first: false };
 
 fn is_temp(name: &str) -> bool {
     name.rsplit('/').next().unwrap().starts_with(".owm-")
@@ -412,7 +411,150 @@ fn silent_damage_in_the_target_is_found() {
     let s = e.sync();
     assert_eq!(s.issues.len(), 1);
     assert_eq!(s.issues[0].problem, Problem::ContentDiffers);
+    // Nobody knows which side is right, so nothing is overwritten without being asked.
     e.p.compare = Compare::Content;
-    e.sync();
+    let plan = e.plan();
+    assert_eq!((plan.items.len(), plan.suspects.len(), plan.suspects[0].why), (0, 1, Why::Unclear));
+    e.exec(&plan);
+    assert_eq!(fs::read(e.dst.join("f")).unwrap(), bad);
+    run(&plan, &e.p, Options { trust_source: true, ..ALL }, &Control::default()).unwrap();
     e.assert_mirror();
+}
+
+/// The program remembers checksums, so it can tell which side went bad.
+#[test]
+fn damaged_source_never_replaces_a_good_copy() {
+    for compare in [Compare::SizeTime, Compare::Content] {
+        let mut e = Env::new();
+        let sums = Sums::default();
+        let good = Rng(9).bytes(400_000);
+        put(&e.src, "photo", &good, T);
+        put(&e.src, "other", b"fine", T);
+        e.sync_with(&sums, ALL);
+        let mut bad = good.clone();
+        bad[200_000] ^= 1;
+        put(&e.src, "photo", &bad, T);
+
+        (e.p.compare, e.p.verify) = (compare, Verify::All);
+        // The first run finds it, the next ones keep saying it.
+        for _ in 0..3 {
+            let s = e.sync_with(&sums, ALL);
+            assert_eq!(s.issues.iter().map(|i| i.problem).collect::<Vec<_>>(), [Problem::SourceDamaged]);
+            assert!(!s.all_checked);
+            assert_eq!(fs::read(e.dst.join("photo")).unwrap(), good);
+        }
+        // Not even when the copy looks outdated.
+        put(&e.dst, "photo", &good, T - 1000);
+        assert_eq!(e.sync_with(&sums, ALL).issues[0].problem, Problem::SourceDamaged);
+        assert_eq!(fs::read(e.dst.join("photo")).unwrap(), good);
+        // Putting the good version back settles it.
+        put(&e.src, "photo", &good, T);
+        let s = e.sync_with(&sums, ALL);
+        assert_eq!((s.issues.len(), s.remaining, s.all_checked), (0, Some(0), true));
+        // So does the user saying that the source is right.
+        put(&e.src, "photo", &bad, T);
+        e.sync_with(&sums, ALL);
+        e.sync_with(&sums, Options { trust_source: true, ..ALL });
+        assert_eq!(fs::read(e.dst.join("photo")).unwrap(), bad);
+        assert!(e.sync_with(&sums, ALL).all_checked);
+    }
+}
+
+/// The damage is noticed even when it only comes to light while copying.
+#[test]
+fn damage_found_while_copying_keeps_the_old_copy() {
+    let e = Env::new();
+    let sums = Sums::default();
+    put(&e.src, "f", b"good", T);
+    e.sync_with(&sums, ALL);
+    put(&e.src, "f", b"baad", T);
+    put(&e.dst, "f", b"touched by somebody", T + 5);
+    let s = e.sync_with(&sums, ALL);
+    assert_eq!((s.issues[0].problem, s.overwritten), (Problem::SourceDamaged, 0));
+    assert_eq!(fs::read(e.dst.join("f")).unwrap(), b"touched by somebody");
+    // An ordinary edit has another time and is copied as always.
+    put(&e.src, "f", b"edit", T + 9);
+    let s = e.sync_with(&sums, ALL);
+    assert_eq!((s.issues.len(), s.overwritten, s.remaining), (0, 1, Some(0)));
+    e.assert_mirror();
+}
+
+/// An edit between the preview and the copy is not damage.
+#[test]
+fn edit_after_the_preview_is_not_taken_for_damage() {
+    let e = Env::new();
+    let sums = Sums::default();
+    put(&e.src, "f", b"one", T);
+    e.sync_with(&sums, ALL);
+    put(&e.dst, "f", b"longer", T);
+    let ctl = Control::default();
+    let plan = prepare_with(&e.p, &sums, &ctl).unwrap();
+    put(&e.src, "f", b"two", T + 50);
+    let s = run_with(&plan, &e.p, ALL, &sums, None, &ctl).unwrap();
+    assert!(s.issues.is_empty(), "{:?}", s.issues);
+    e.assert_mirror();
+}
+
+#[test]
+fn damaged_copy_is_repaired_from_the_source() {
+    let mut e = Env::new();
+    let sums = Sums::default();
+    let good = Rng(11).bytes(300_000);
+    for i in 0..30 {
+        put(&e.src, &format!("f{i}"), &good, T + i);
+    }
+    e.sync_with(&sums, ALL);
+    for i in 0..30 {
+        put(&e.dst, &format!("f{i}"), &Rng(100 + i as u64).bytes(300_000), T + i);
+    }
+    e.p.verify = Verify::All;
+    let s = e.sync_with(&sums, ALL);
+    assert_eq!((s.issues.len(), s.issues[0].problem), (30, Problem::TargetDamaged));
+    // Repairing needs no consent although it overwrites everything.
+    let s = e.sync_with(&sums, Options { allow_mass_overwrite: false, ..ALL });
+    assert_eq!((s.overwritten, s.issues.len(), s.all_checked), (30, 0, true));
+    e.assert_mirror();
+}
+
+/// Files wander around both trees, change and get damaged; nothing may get lost or mixed up.
+#[test]
+fn random_moves_always_end_as_exact_copy() {
+    let mut moved = 0;
+    for seed in 1..=10u64 {
+        let mut e = Env::new();
+        let mut rng = Rng(seed * 104_729);
+        let sums = Sums::default();
+        // Many files share their size, time and even content.
+        for i in 0..40 {
+            put(&e.src, &format!("d{}/f{i}", i % 4), &Rng(1 + rng.below(12)).bytes(5000), T + rng.below(3) as i64);
+        }
+        for round in 0..10 {
+            for _ in 0..rng.below(12) {
+                let root = if rng.below(5) == 0 { &e.dst } else { &e.src };
+                let files: Vec<String> = tree(root).into_iter().filter(|(_, f)| f.is_some()).map(|(p, _)| p).collect();
+                let Some(from) = files.get(rng.below(files.len().max(1) as u64) as usize) else { continue };
+                let name = if rng.below(2) == 0 { from.rsplit('/').next().unwrap().into() } else { format!("g{}", rng.below(30)) };
+                let to = root.join(format!("d{}/e{}", rng.below(5), rng.below(3))).join(name);
+                fs::create_dir_all(to.parent().unwrap()).unwrap();
+                fs::rename(root.join(from), to).unwrap();
+            }
+            if rng.below(4) == 0 {
+                // A whole folder gets another name.
+                let _ = fs::rename(e.src.join(format!("d{}", rng.below(5))), e.src.join(format!("n{seed}-{round}")));
+            }
+            e.p.verify = if rng.below(2) == 0 { Verify::All } else { Verify::None };
+            e.p.compare = if rng.below(3) == 0 { Compare::Content } else { Compare::SizeTime };
+            let before = tree(&e.src);
+            let s = e.sync_with(&sums, Options { trust_source: true, delete_first: rng.below(2) == 0, ..ALL });
+            moved += s.moved;
+            // Files swapped between names keep their size and time, so only their content tells them apart.
+            if e.p.compare == Compare::SizeTime {
+                e.p.compare = Compare::Content;
+                e.sync_with(&Sums::default(), Options { trust_source: true, ..ALL });
+            }
+            let content = |t: Tree| t.into_iter().map(|(p, f)| (p, f.map(|f| f.0))).collect::<Vec<_>>();
+            assert!(content(before) == content(tree(&e.dst)), "seed {seed} round {round}");
+        }
+    }
+    assert!(moved > 100, "only {moved} moves");
 }
