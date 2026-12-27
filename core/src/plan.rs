@@ -10,7 +10,7 @@ use crate::sums::{Sums, Verdict};
 use crate::volume::{self, full_path, resolve, volume, Binding, Resolved, Volume};
 use crate::{Error, Issue, Problem, Side};
 use serde::Serialize;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -472,57 +472,74 @@ pub fn compare(
 
 /// Turns a new file and a deleted one into a move when they are the same file.
 /// With the same name, size and time say it as well as they do for files that stayed in place.
-/// With another name the content has to agree.
+/// With another name the content has to agree. Every file is read at most once.
 fn find_moves(items: &mut Vec<Item>, source: &Path, target: &Path, how: Compare, tolerance: i64, sums: &Sums, ctl: &Control) -> Result<(), Error> {
-    /// More files of the same size and time are not worth reading.
-    const TRIES: usize = 3;
-    let mut gone: BTreeMap<(u64, i64, usize), ()> = BTreeMap::new();
+    let name = |i: &Item| i.rel.file_name().unwrap_or_default().to_os_string();
+    // Deleted files by name, those not read yet, and those already read by content.
+    let (mut named, mut unread, mut read) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
     for (n, i) in items.iter().enumerate() {
         if i.action == Action::Delete && i.why == Why::NotInSource && i.kind == Kind::File && i.size > 0 {
-            gone.insert((i.size, i.mtime, n), ());
+            named.insert((name(i), i.size, i.mtime, n));
+            unread.insert((i.size, i.mtime, n));
         }
     }
-    let new: Vec<usize> = (0..items.len()).filter(|n| items[*n].action == Action::Copy && items[*n].size > 0).collect();
-    let near = |gone: &BTreeMap<(u64, i64, usize), ()>, i: &Item| -> Vec<(u64, i64, usize)> {
-        gone.range((i.size, i.mtime - tolerance, 0)..=(i.size, i.mtime + tolerance, usize::MAX)).map(|(k, _)| *k).collect()
-    };
     let mut pairs: Vec<(usize, usize)> = Vec::new();
     let mut unsure = Vec::new();
-    for n in new {
-        let all = near(&gone, &items[n]);
-        let named: Vec<_> = all.iter().filter(|k| items[k.2].rel.file_name() == items[n].rel.file_name()).collect();
-        match (named.as_slice(), how) {
-            ([k], Compare::SizeTime) => {
-                gone.remove(k);
-                pairs.push((n, k.2));
-            }
-            _ if all.is_empty() => {}
-            _ => unsure.push(n),
+    for (n, i) in items.iter().enumerate().filter(|(_, i)| i.action == Action::Copy && i.size > 0) {
+        let (from, to) = (i.mtime - tolerance, i.mtime + tolerance);
+        let hits: Vec<_> = named.range((name(i), i.size, from, 0)..=(name(i), i.size, to, usize::MAX)).take(2).cloned().collect();
+        if let ([k], Compare::SizeTime) = (hits.as_slice(), how) {
+            named.remove(k);
+            unread.remove(&(k.1, k.2, k.3));
+            pairs.push((n, k.3));
+        } else {
+            unsure.push(n);
         }
     }
+    unsure.retain(|n| {
+        let i = &items[*n];
+        unread.range((i.size, i.mtime - tolerance, 0)..=(i.size, i.mtime + tolerance, usize::MAX)).next().is_some()
+    });
     if !unsure.is_empty() {
         ctl.begin(Phase::Compare, unsure.len() as u64, unsure.iter().map(|n| items[*n].size * 2).sum());
         let mut buf = Buffer::default();
+        let mut hash = |p: PathBuf| match hash_file(&p, &mut buf, ctl, true) {
+            Ok(h) => Ok(Some(h)),
+            // Copying will tell what is wrong with it.
+            Err(IoFail::Io(_)) => Ok(None),
+            Err(IoFail::Cancelled) => Err(Error::Cancelled),
+        };
         for n in unsure {
             let i = &items[n];
             ctl.current(&i.rel);
-            let mut hash = |p: PathBuf, count| match hash_file(&p, &mut buf, ctl, count) {
-                Ok(h) => Ok(Some(h)),
-                // Copying will tell what is wrong with it.
-                Err(IoFail::Io(_)) => Ok(None),
-                Err(IoFail::Cancelled) => Err(Error::Cancelled),
-            };
-            // The same name is the best guess.
-            let mut all = near(&gone, i);
-            all.sort_by_key(|k| items[k.2].rel.file_name() != i.rel.file_name());
-            if let (false, Some(a)) = (all.is_empty(), hash(source.join(&i.rel), true)?) {
-                for (t, k) in all.into_iter().take(TRIES).enumerate() {
-                    if hash(target.join(&items[k.2].rel), t == 0)? == Some(a) {
-                        gone.remove(&k);
-                        pairs.push((n, k.2));
-                        sums.put(&i.rel, i.size, i.mtime, a);
-                        break;
+            let (from, to) = (i.mtime - tolerance, i.mtime + tolerance);
+            // Files that kept their name first.
+            let mut first: Vec<_> = named.range((name(i), i.size, from, 0)..=(name(i), i.size, to, usize::MAX)).take(50).map(|k| (k.1, k.2, k.3)).collect();
+            first.retain(|k| unread.contains(k));
+            let mut first = first.into_iter();
+            if let Some(a) = hash(source.join(&i.rel))? {
+                let bytes = *a.as_bytes();
+                let found = loop {
+                    let hits = read.range((i.size, bytes, from, 0)..=(i.size, bytes, to, usize::MAX));
+                    let next = first.next();
+                    if next.is_none() {
+                        let hits: Vec<_> = hits.take(50).copied().collect();
+                        let same_name = hits.iter().find(|k: &&(u64, [u8; 32], i64, usize)| items[k.3].rel.file_name() == i.rel.file_name());
+                        if let Some(k) = same_name.or(hits.first()) {
+                            break Some(*k);
+                        }
                     }
+                    let Some(k) = next.or_else(|| unread.range((i.size, from, 0)..=(i.size, to, usize::MAX)).next().copied()) else { break None };
+                    unread.remove(&k);
+                    if let Some(h) = hash(target.join(&items[k.2].rel))? {
+                        read.insert((k.0, *h.as_bytes(), k.1, k.2));
+                    }
+                };
+                if let Some(k) = found {
+                    read.remove(&k);
+                    named.remove(&(name(&items[k.3]), k.0, k.2, k.3));
+                    pairs.push((n, k.3));
+                    sums.put(&i.rel, i.size, i.mtime, a);
                 }
             }
             ctl.file_done();

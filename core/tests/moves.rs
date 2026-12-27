@@ -179,3 +179,19 @@ fn history_tells_what_was_done() {
     history::forget(data.path(), "abc");
     assert!(history::list(data.path(), "abc").is_empty());
 }
+
+/// Many files of the same size and time, as from a burst of small exports: each is read only once.
+#[test]
+fn thousands_of_lookalikes_find_their_place() {
+    let e = Env::new();
+    for i in 0..3000 {
+        put(&e.dst, &format!("d{}/a{i}", i % 10), format!("{i:06}").as_bytes(), T);
+        put(&e.src, &format!("e{}/b{}", i % 7, 5000 - i), format!("{i:06}").as_bytes(), T);
+    }
+    let started = std::time::Instant::now();
+    let plan = e.plan();
+    assert_eq!((plan.stats.moved_files, plan.stats.new_files, plan.stats.delete_files), (3000, 0, 0));
+    assert!(started.elapsed().as_secs() < 20);
+    e.exec(&plan);
+    e.assert_mirror();
+}

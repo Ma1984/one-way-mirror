@@ -280,6 +280,7 @@ mod tests {
             let out = std::process::Command::new(program).args(args).output().ok().filter(|o| o.status.success())?;
             Some(String::from_utf8_lossy(&out.stdout).contains(text))
         };
+        let soon = |f: &dyn Fn() -> bool| (0..100).any(|_| f() || { std::thread::sleep(std::time::Duration::from_millis(100)); false });
         let awake = KeepAwake::new();
         println!("active: {}, listed: {:?}", awake.active(), listed());
         if cfg!(windows) || cfg!(target_os = "macos") {
@@ -287,12 +288,12 @@ mod tests {
         }
         if awake.active() {
             // The helper may need a moment to register.
-            let seen = (0..20).any(|_| listed() != Some(false) || { std::thread::sleep(std::time::Duration::from_millis(100)); false });
-            assert!(seen);
+            assert!(soon(&|| listed() != Some(false)));
         }
         drop(awake);
         if cfg!(windows) {
-            assert_ne!(listed(), Some(true));
+            // Other tests running at the same time hold requests of their own.
+            assert!(soon(&|| listed() != Some(true)));
         }
     }
 
