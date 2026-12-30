@@ -207,7 +207,10 @@ try {
   await until("Exact copy");
   await shot("history");
   await js("document.querySelector('.card.run').click()");
+  await until("2025/Léto 0/IMG_1000.jpg".replaceAll("/", path.sep));
+  await js("const s = document.querySelector('.search'); s.value = 'clip 0'; s.dispatchEvent(new Event('input'))");
   await until("Renamed trip/clip 0.mov".replaceAll("/", path.sep));
+  check((await text()).split("\n").includes("Trip/clip 0.mov".replaceAll("/", path.sep)), "the history lists the copy and the deleted old file");
   await shot("history-run");
   await click("All runs");
   await until("Exact copy");
