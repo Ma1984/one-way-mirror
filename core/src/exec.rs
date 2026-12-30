@@ -8,7 +8,7 @@ use crate::plan::{compare, Action, Item, Match, Plan, Why};
 use crate::power::KeepAwake;
 use crate::profile::{Compare, Profile, Verify};
 use crate::scan::{kind_of, mtime_ms, Kind};
-use crate::sums::{stamp, Sums, Verdict};
+use crate::sums::{stamp, Sums, Verdict, SAME_TIME_MS};
 use crate::volume::{volume, Binding};
 use crate::{Error, Issue, Problem, Side};
 use filetime::FileTime;
@@ -22,9 +22,6 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Files from this size up are copied with less parallelism.
 const LARGE: u64 = 16 << 20;
-
-/// A file changed this recently could change again without its time showing it.
-const FRESH: Duration = Duration::from_secs(3);
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -381,13 +378,19 @@ impl Run<'_> {
         if !unchanged()? {
             return Ok(Outcome::Changed);
         }
-        // An unknown or future time counts as fresh.
-        let age = before.modified().ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
-        if age < FRESH {
-            // Wait until any further write must show up as a different time, then look again.
-            // Without this, a write right after the copy could leave the target stale for good.
-            let step = Duration::from_millis(self.plan.source_volume.time_step_ms().max(20) as u64);
-            std::thread::sleep(step.saturating_sub(age));
+        // A file changed a moment ago could change again without the comparison noticing its new time.
+        // Without this wait, a write right after the copy could leave the target stale for good.
+        let step = SAME_TIME_MS + self.plan.source_volume.time_step_ms().max(20);
+        let age = || SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_millis() as i64 - mtime_ms(&before);
+        // The time of a file from the future changes with any write.
+        if (-step..step).contains(&age()) {
+            while age() < step {
+                self.ctl.checkpoint()?;
+                if !unchanged()? {
+                    return Ok(Outcome::Changed);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
             if hash_file(src, buf, self.ctl, false)? != hash || !unchanged()? {
                 return Ok(Outcome::Changed);
             }

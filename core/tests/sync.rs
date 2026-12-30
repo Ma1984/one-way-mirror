@@ -191,6 +191,31 @@ fn time_and_content_comparison() {
     assert_eq!(fs::read(e.dst.join("same time")).unwrap(), b"AAAA");
 }
 
+/// OneDrive and FAT disks drop fractions of a second or round the time to two seconds.
+#[test]
+fn rounded_times_are_not_a_change() {
+    let mut e = Env::new();
+    for (i, ms) in [0, 1, 637, 999, 1400, 2000].into_iter().enumerate() {
+        for (n, sign) in [("later", 1), ("earlier", -1)] {
+            let name = format!("{n}{i}");
+            put(&e.src, &name, b"photo", T);
+            put(&e.dst, &name, b"photo", T);
+            let ms = T * 1000 + sign * ms;
+            let time = filetime::FileTime::from_unix_time(ms.div_euclid(1000), ms.rem_euclid(1000) as u32 * 1_000_000);
+            filetime::set_file_mtime(e.dst.join(&name), time).unwrap();
+        }
+    }
+    let plan = e.plan();
+    assert_eq!((plan.items.len(), plan.stats.same_files, plan.mass_overwrite), (0, 12, false));
+    e.p.compare = Compare::Content;
+    assert!(e.plan().items.is_empty());
+    // Anything beyond that is a change, and the preview knows how big.
+    e.p.compare = Compare::SizeTime;
+    put(&e.dst, "later0", b"photo", T + 3);
+    let plan = e.plan();
+    assert_eq!((plan.items.len(), plan.items[0].why, plan.items[0].old_mtime - plan.items[0].mtime), (1, Why::TargetNewer, 3000));
+}
+
 #[test]
 fn overlapping_folders_are_refused() {
     let mut e = Env::new();
@@ -373,4 +398,17 @@ mod unix {
         assert!(names.contains(&"photo".into()), "{names:?}");
         assert!(e.plan().items.is_empty());
     }
+}
+
+/// A camera with a wrong clock: nothing has to wait for the time to come.
+#[test]
+fn files_from_the_future_do_not_slow_the_copying_down() {
+    let e = Env::new();
+    for i in 0..30 {
+        put(&e.src, &format!("f{i}"), b"photo", 4_000_000_000);
+    }
+    let started = std::time::Instant::now();
+    e.sync();
+    assert!(started.elapsed().as_secs() < 10);
+    e.assert_mirror();
 }

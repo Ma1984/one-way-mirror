@@ -43,7 +43,7 @@ const en = {
   inSync: "Already identical", inSyncText: "The target matches the source. There is nothing to synchronize.",
   noMatch: "Nothing matches.",
   act_copy: "Copy", act_createDir: "New folder", act_move: "Move", act_overwrite: "Overwrite", act_rename: "Rename", act_delete: "Delete", act_deleteDir: "Delete folder",
-  why_new: "", why_size: "different size", why_time: "different time", why_targetNewer: "newer in target!", why_content: "different content", why_nameCase: "letter case", why_targetDamaged: "the copy is damaged", why_sourceDamaged: "the source has changed since it was last read", why_unclear: "unclear which side is right", why_notInSource: "not in source", why_otherKind: "file or folder replaced",
+  why_new: "", why_size: "different size", why_time: "older in the target by {by}", why_targetNewer: "newer in the target by {by}!", why_content: "different content", why_nameCase: "letter case", why_targetDamaged: "the copy is damaged", why_sourceDamaged: "the source has changed since it was last read", why_unclear: "unclear which side is right", why_notInSource: "not in source", why_otherKind: "file or folder replaced",
   targetNewer: { one: "{n} file is newer in the target than in the source and will be overwritten by the older version.", other: "{n} files are newer in the target than in the source and will be overwritten by the older version." },
   consent: { one: "I understand that {n} file ({size}) will be permanently deleted from the target.", other: "I understand that {n} files ({size}) will be permanently deleted from the target." },
   consentFirst: "This is the first synchronization to this target. Check that it is the right folder.", consentMany: "This is a large part of the target. Check that the source is right.",
@@ -130,7 +130,7 @@ const cs = {
   inSync: "Už je to stejné", inSyncText: "Cíl odpovídá zdroji. Není co synchronizovat.",
   noMatch: "Nic neodpovídá.",
   act_copy: "Kopírovat", act_createDir: "Nová složka", act_move: "Přesunout", act_overwrite: "Přepsat", act_rename: "Přejmenovat", act_delete: "Smazat", act_deleteDir: "Smazat složku",
-  why_new: "", why_size: "jiná velikost", why_time: "jiný čas", why_targetNewer: "v cíli je novější!", why_content: "jiný obsah", why_nameCase: "velikost písmen", why_targetDamaged: "kopie je poškozená", why_sourceDamaged: "zdroj se od posledního čtení změnil", why_unclear: "není jasné, která strana je správná", why_notInSource: "není ve zdroji", why_otherKind: "záměna souboru a složky",
+  why_new: "", why_size: "jiná velikost", why_time: "v cíli je o {by} starší", why_targetNewer: "v cíli je o {by} novější!", why_content: "jiný obsah", why_nameCase: "velikost písmen", why_targetDamaged: "kopie je poškozená", why_sourceDamaged: "zdroj se od posledního čtení změnil", why_unclear: "není jasné, která strana je správná", why_notInSource: "není ve zdroji", why_otherKind: "záměna souboru a složky",
   targetNewer: { one: "{n} soubor je v cíli novější než ve zdroji a přepíše se starší verzí.", few: "{n} soubory jsou v cíli novější než ve zdroji a přepíšou se starší verzí.", other: "{n} souborů je v cíli novějších než ve zdroji a přepíše se starší verzí." },
   consent: { one: "Rozumím, že se z cíle natrvalo smaže {n} soubor ({size}).", few: "Rozumím, že se z cíle natrvalo smažou {n} soubory ({size}).", other: "Rozumím, že se z cíle natrvalo smaže {n} souborů ({size})." },
   consentFirst: "Do tohoto cíle synchronizuješ poprvé. Zkontroluj, že je to správná složka.", consentMany: "Je to velká část cíle. Zkontroluj, že je zdroj správný.",
@@ -209,6 +209,13 @@ export function duration(s) {
   if (h) return `${h} h ${m} min`;
   if (m) return m < 10 ? `${m} min ${s % 60} s` : `${m} min`;
   return `${s} s`;
+}
+
+// How far apart two times are, in the largest fitting unit.
+export function span(ms) {
+  const s = Math.abs(ms) / 1000;
+  const [unit, one] = s < 100 ? ["second", 1] : s < 3600 ? ["minute", 60] : s < 172800 ? ["hour", 3600] : ["day", 86400];
+  return new Intl.NumberFormat(lang, { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: s / one < 10 ? 1 : 0 }).format(s / one);
 }
 
 export function ago(unix) {

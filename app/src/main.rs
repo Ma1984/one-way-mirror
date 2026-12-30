@@ -292,6 +292,8 @@ struct ItemView {
     from: Option<String>,
     size: u64,
     old_size: u64,
+    /// By how many milliseconds the copy in the target is newer.
+    newer: i64,
 }
 
 impl ItemView {
@@ -303,6 +305,7 @@ impl ItemView {
             from: i.from.as_ref().map(|f| f.to_string_lossy().into_owned()),
             size: i.size,
             old_size: i.old_size,
+            newer: i.old_mtime - i.mtime,
         }
     }
 }

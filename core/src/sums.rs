@@ -9,6 +9,10 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+/// Times this close count as the same. FAT stores even seconds only, and some cloud services
+/// drop the fractions of a second when they synchronize a file, on one side but not on the other.
+pub const SAME_TIME_MS: i64 = 2000;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Known {
     pub size: u64,
@@ -74,7 +78,7 @@ impl Sums {
     /// What is known about exactly this version of a source file.
     pub fn get(&self, rel: &Path, size: u64, mtime: i64) -> Option<Known> {
         let map = self.0.lock().unwrap();
-        map.get(&key(rel)?).filter(|k| k.size == size && k.mtime == mtime).cloned()
+        map.get(&key(rel)?).filter(|k| k.size == size && (k.mtime - mtime).abs() <= SAME_TIME_MS).cloned()
     }
 
     pub fn put(&self, rel: &Path, size: u64, mtime: i64, hash: Hash) {
@@ -95,7 +99,7 @@ impl Sums {
         let (Some(from), Some(to)) = (key(from), key(to)) else { return };
         let mut map = self.0.lock().unwrap();
         let old = map.remove(&from).filter(|k| k.size == size);
-        if let (Some(old), false) = (old, map.get(&to).is_some_and(|k| k.size == size && k.mtime == mtime)) {
+        if let (Some(old), false) = (old, map.get(&to).is_some_and(|k| k.size == size && (k.mtime - mtime).abs() <= SAME_TIME_MS)) {
             map.insert(to, Known { mtime, ..old });
         }
     }
@@ -153,7 +157,9 @@ mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!((s.judge(rel, 1, 5, a, a), s.judge(rel, 1, 5, a, b), s.judge(rel, 1, 5, b, a)), (Verdict::Same, Verdict::TargetDamaged, Verdict::SourceDamaged));
         // A new version of the file is not compared with the old one.
-        assert_eq!(s.judge(rel, 1, 9, b, a), Verdict::Unclear);
+        assert_eq!(s.judge(rel, 1, 2006, b, a), Verdict::Unclear);
+        // Only the fraction of a second got lost.
+        assert_eq!(s.judge(rel, 1, 905, b, a), Verdict::SourceDamaged);
         assert!(s.get(Path::new("y"), 2, 6).is_some_and(|k| k.doubt && k.hash.is_none()));
         s.moved(rel, Path::new("new"), 1, 7);
         assert_eq!(s.get(Path::new("new"), 1, 7).unwrap().hash, Some(a));

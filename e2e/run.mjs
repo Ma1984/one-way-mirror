@@ -27,6 +27,9 @@ put(src, "notes.txt", "v2");
 put(dst, "notes.txt", "version 1", 1.69e9);
 put(src, "edited.txt", "old");
 put(dst, "edited.txt", "newer", 1.75e9);
+// OneDrive drops the fraction of a second.
+put(src, "rounded.raw", Buffer.alloc(50000, 5), 1.7e9);
+put(dst, "rounded.raw", Buffer.alloc(50000, 5), 1.7e9 + 0.637);
 for (let i = 0; i < 5; i++) {
   put(src, `Renamed trip/clip ${i}.mov`, Buffer.alloc(300000 + i, 7), 1.71e9 + i);
   put(dst, `Trip/clip ${i}.mov`, Buffer.alloc(300000 + i, 7), 1.71e9 + i);
@@ -174,6 +177,8 @@ try {
   await until("I understand that 14 files");
   await js("document.querySelector('.box.delete input').click()");
   check((await text()).includes("Moved"), "a renamed folder is recognized");
+  check(!(await text()).includes("rounded.raw") && (await command("plan_items", { group: "all", search: "rounded", offset: 0, limit: 9 })).ok.total === 0, "a rounded time is not a change");
+  check((await command("plan_items", { group: "changed", search: "edited", offset: 0, limit: 9 })).ok.items[0].newer === 5e10, "the preview knows by how much the target is newer");
   // The run may be over before the test gets to look.
   await js("setInterval(() => { const a = document.getElementById('awake')?.innerText.trim(); if (a) window.__awake = a; }, 20)");
   await click("Synchronize");

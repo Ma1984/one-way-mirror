@@ -1,6 +1,6 @@
 [package]
 name = "one-way-mirror"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Makes one folder an exact copy of another"
 

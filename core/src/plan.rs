@@ -6,7 +6,7 @@ use crate::io::{hash_file, Buffer, IoFail};
 use crate::power::KeepAwake;
 use crate::profile::{Compare, Profile};
 use crate::scan::{scan, Entry, Kind, Scan, ScanError};
-use crate::sums::{Sums, Verdict};
+use crate::sums::{Sums, Verdict, SAME_TIME_MS};
 use crate::volume::{self, full_path, resolve, volume, Binding, Resolved, Volume};
 use crate::{Error, Issue, Problem, Side};
 use serde::Serialize;
@@ -61,7 +61,7 @@ pub struct Item {
     pub old_size: u64,
     /// Modification time; checked again right before a deletion.
     pub mtime: i64,
-    /// The time that a moved file has in the target.
+    /// The time of the copy in the target.
     pub old_mtime: i64,
     pub kind: Kind,
 }
@@ -238,7 +238,7 @@ pub fn compare(
     }
 
     let fold = tv.ignores_case();
-    let tolerance = tv.time_step_ms();
+    let tolerance = SAME_TIME_MS;
     let mut issues = src.issues;
     issues.extend(dst.issues.into_iter().map(|i| Issue { side: Side::Target, ..i }));
 
@@ -303,8 +303,8 @@ pub fn compare(
         action: if e.kind == Kind::Dir { Action::DeleteDir } else { Action::Delete },
         why, rel: e.rel.clone(), from: None, size: e.size, old_size: e.size, mtime: e.mtime, old_mtime: e.mtime, kind: e.kind,
     };
-    let put = |e: &Entry, action, why, old_size| Item {
-        action, why, rel: e.rel.clone(), from: None, size: e.size, old_size, mtime: e.mtime, old_mtime: 0, kind: e.kind,
+    let put = |e: &Entry, action, why, old: Option<&Entry>| Item {
+        action, why, rel: e.rel.clone(), from: None, size: e.size, old_size: old.map_or(0, |o| o.size), mtime: e.mtime, old_mtime: old.map_or(0, |o| o.mtime), kind: e.kind,
     };
 
     for (s, hit) in &wanted {
@@ -316,7 +316,7 @@ pub fn compare(
         }
         let create = if s.kind == Kind::Dir { Action::CreateDir } else { Action::Copy };
         let Some(d) = hit.map(|i| &dst.entries[i]) else {
-            items.push(put(s, create, Why::New, 0));
+            items.push(put(s, create, Why::New, None));
             continue;
         };
         if s.kind != d.kind {
@@ -328,12 +328,12 @@ pub fn compare(
                 replaced_dirs.insert(d.rel.clone());
             }
             items.push(del(d, Why::OtherKind));
-            items.push(put(s, create, Why::New, 0));
+            items.push(put(s, create, Why::New, None));
             continue;
         }
         if s.rel.file_name() != d.rel.file_name() {
             let from = s.rel.with_file_name(d.rel.file_name().unwrap_or_default());
-            items.push(Item { from: Some(from), ..put(s, Action::Rename, Why::NameCase, d.size) });
+            items.push(Item { from: Some(from), ..put(s, Action::Rename, Why::NameCase, Some(d)) });
         }
         if s.kind == Kind::Dir {
             continue;
@@ -342,11 +342,11 @@ pub fn compare(
             // The last run found something wrong with this file; only its content can clear it.
             to_hash.push((s, d));
         } else if s.size != d.size {
-            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + tolerance { Why::TargetNewer } else { Why::Size }, d.size));
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + tolerance { Why::TargetNewer } else { Why::Size }, Some(d)));
         } else if how == Compare::Content {
             to_hash.push((s, d));
         } else if (s.mtime - d.mtime).abs() > tolerance {
-            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime { Why::TargetNewer } else { Why::Time }, d.size));
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime { Why::TargetNewer } else { Why::Time }, Some(d)));
         } else {
             same.push(matches(s));
         }
@@ -375,18 +375,18 @@ pub fn compare(
                             if how == Compare::Content || same_time {
                                 same.push(matches(s));
                             } else {
-                                items.push(put(s, Action::Overwrite, Why::Time, d.size));
+                                items.push(put(s, Action::Overwrite, Why::Time, Some(d)));
                             }
                         }
                         // Somebody changed the copy, or it went bad: the source is right either way.
-                        Verdict::TargetDamaged => items.push(put(s, Action::Overwrite, if same_time { Why::TargetDamaged } else { Why::Content }, d.size)),
-                        Verdict::SourceDamaged => suspects.push(put(s, Action::Overwrite, Why::SourceDamaged, d.size)),
-                        Verdict::Unclear if same_time => suspects.push(put(s, Action::Overwrite, Why::Unclear, d.size)),
-                        Verdict::Unclear => items.push(put(s, Action::Overwrite, Why::Content, d.size)),
+                        Verdict::TargetDamaged => items.push(put(s, Action::Overwrite, if same_time { Why::TargetDamaged } else { Why::Content }, Some(d))),
+                        Verdict::SourceDamaged => suspects.push(put(s, Action::Overwrite, Why::SourceDamaged, Some(d))),
+                        Verdict::Unclear if same_time => suspects.push(put(s, Action::Overwrite, Why::Unclear, Some(d))),
+                        Verdict::Unclear => items.push(put(s, Action::Overwrite, Why::Content, Some(d))),
                     }
                 }
                 // An unreadable copy in the target is a reason to replace it.
-                Err(IoFail::Io(_)) => items.push(put(s, Action::Overwrite, Why::Content, d.size)),
+                Err(IoFail::Io(_)) => items.push(put(s, Action::Overwrite, Why::Content, Some(d))),
                 Err(IoFail::Cancelled) => return Err(Error::Cancelled),
             }
             ctl.file_done();

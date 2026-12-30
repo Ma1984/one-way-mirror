@@ -1,4 +1,4 @@
-import { t, num, size, duration, ago, setLang, getLang, texts } from "./i18n.js";
+import { t, num, size, duration, span, ago, setLang, getLang, texts } from "./i18n.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -570,7 +570,7 @@ function renderPreview() {
   }
 
   const search = h("input.search", { type: "search", placeholder: t("search"), "aria-label": t("search") });
-  const { list, reload } = pager(search, (offset, limit) => invoke("plan_items", { group: state.tab, search: search.value, offset, limit }), (i) => changeRow(i, t("why_" + i.why)));
+  const { list, reload } = pager(search, (offset, limit) => invoke("plan_items", { group: state.tab, search: search.value, offset, limit }), (i) => changeRow(i, t("why_" + i.why, { by: span(i.newer) })));
 
   const tab = (key, n, detail) => h("button.tab." + key + (n || detail ? "" : ".zero"), {
     "aria-pressed": String(state.tab === key),

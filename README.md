@@ -10,7 +10,7 @@ A desktop app for Windows in English and Czech, with a light and a dark theme. I
 
 ## How it works
 
-1. **Compare** – by size and time, or by full content.
+1. **Compare** – by size and time, or by full content. Times up to 2 seconds apart count as the same, because FAT disks and some cloud services round them.
 2. **Preview** – everything that will be copied, moved, overwritten or deleted. Nothing is written yet.
 3. **Synchronize** – move renamed files, copy, then delete what the source does not have.
 4. **Verify** – optionally read files back from the disk and compare checksums.

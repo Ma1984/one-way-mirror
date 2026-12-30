@@ -6,7 +6,6 @@
 mod common;
 
 use common::*;
-use filetime::FileTime;
 use mirror_core::control::Control;
 use mirror_core::exec::{run, run_with, Options};
 use mirror_core::plan::{prepare, prepare_with, Why};
@@ -243,9 +242,11 @@ fn readers_of_the_target_only_see_whole_files() {
 #[test]
 fn file_changing_during_the_copy_is_never_mistaken_for_finished() {
     // A small file can be copied and changed again within one tick of the file system clock.
-    for len in [3_000, 300_000, 3_000_000] {
-        live_file(len);
-    }
+    std::thread::scope(|s| {
+        for len in [3_000, 300_000, 3_000_000] {
+            s.spawn(move || live_file(len));
+        }
+    });
 }
 
 fn live_file(len: usize) {
@@ -277,16 +278,14 @@ fn live_file(len: usize) {
     }
 }
 
-/// An edit that keeps the size and comes right after the previous one.
+/// An edit that keeps the size and comes right after the copy, although close times count as the same.
 #[test]
 fn quick_edit_of_the_same_size_is_noticed() {
     let e = Env::new();
-    put(&e.src, "f", b"AAAA", T);
+    fs::write(e.src.join("f"), b"AAAA").unwrap();
     e.sync();
+    assert_eq!(fs::read(e.dst.join("f")).unwrap(), b"AAAA");
     fs::write(e.src.join("f"), b"BBBB").unwrap();
-    let precise = e.plan().target_volume.time_step_ms() < 1000;
-    let later = if precise { FileTime::from_unix_time(T, 500_000_000) } else { FileTime::from_unix_time(T + 3, 0) };
-    filetime::set_file_mtime(e.src.join("f"), later).unwrap();
     e.sync();
     assert_eq!(fs::read(e.dst.join("f")).unwrap(), b"BBBB");
 }
