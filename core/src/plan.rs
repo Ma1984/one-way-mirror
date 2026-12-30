@@ -10,7 +10,7 @@ use crate::sums::{Sums, Verdict, SAME_TIME_MS};
 use crate::volume::{self, full_path, resolve, volume, Binding, Resolved, Volume};
 use crate::{Error, Issue, Problem, Side};
 use serde::Serialize;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -19,8 +19,6 @@ use std::sync::atomic::Ordering::Relaxed;
 pub enum Action {
     /// Only the letter case of the name differs.
     Rename,
-    /// The same file is elsewhere in the source now; the copy goes there without copying.
-    Move,
     CreateDir,
     Copy,
     Overwrite,
@@ -54,15 +52,13 @@ pub struct Item {
     pub action: Action,
     pub why: Why,
     pub rel: PathBuf,
-    /// Previous name when renaming or moving.
+    /// Previous name when renaming.
     pub from: Option<PathBuf>,
     /// Size in the source, or in the target for deletions.
     pub size: u64,
     pub old_size: u64,
     /// Modification time; checked again right before a deletion.
     pub mtime: i64,
-    /// The time of the copy in the target.
-    pub old_mtime: i64,
     pub kind: Kind,
 }
 
@@ -87,8 +83,6 @@ pub struct Stats {
     pub changed_bytes: u64,
     pub target_newer: u64,
     pub renamed: u64,
-    pub moved_files: u64,
-    pub moved_bytes: u64,
     pub delete_files: u64,
     pub delete_bytes: u64,
     pub new_dirs: u64,
@@ -301,10 +295,10 @@ pub fn compare(
     let mut replaced_dirs: HashSet<PathBuf> = HashSet::new();
     let del = |e: &Entry, why| Item {
         action: if e.kind == Kind::Dir { Action::DeleteDir } else { Action::Delete },
-        why, rel: e.rel.clone(), from: None, size: e.size, old_size: e.size, mtime: e.mtime, old_mtime: e.mtime, kind: e.kind,
+        why, rel: e.rel.clone(), from: None, size: e.size, old_size: e.size, mtime: e.mtime, kind: e.kind,
     };
-    let put = |e: &Entry, action, why, old: Option<&Entry>| Item {
-        action, why, rel: e.rel.clone(), from: None, size: e.size, old_size: old.map_or(0, |o| o.size), mtime: e.mtime, old_mtime: old.map_or(0, |o| o.mtime), kind: e.kind,
+    let put = |e: &Entry, action, why, old_size| Item {
+        action, why, rel: e.rel.clone(), from: None, size: e.size, old_size, mtime: e.mtime, kind: e.kind,
     };
 
     for (s, hit) in &wanted {
@@ -316,7 +310,7 @@ pub fn compare(
         }
         let create = if s.kind == Kind::Dir { Action::CreateDir } else { Action::Copy };
         let Some(d) = hit.map(|i| &dst.entries[i]) else {
-            items.push(put(s, create, Why::New, None));
+            items.push(put(s, create, Why::New, 0));
             continue;
         };
         if s.kind != d.kind {
@@ -328,12 +322,12 @@ pub fn compare(
                 replaced_dirs.insert(d.rel.clone());
             }
             items.push(del(d, Why::OtherKind));
-            items.push(put(s, create, Why::New, None));
+            items.push(put(s, create, Why::New, 0));
             continue;
         }
         if s.rel.file_name() != d.rel.file_name() {
             let from = s.rel.with_file_name(d.rel.file_name().unwrap_or_default());
-            items.push(Item { from: Some(from), ..put(s, Action::Rename, Why::NameCase, Some(d)) });
+            items.push(Item { from: Some(from), ..put(s, Action::Rename, Why::NameCase, d.size) });
         }
         if s.kind == Kind::Dir {
             continue;
@@ -342,11 +336,11 @@ pub fn compare(
             // The last run found something wrong with this file; only its content can clear it.
             to_hash.push((s, d));
         } else if s.size != d.size {
-            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + tolerance { Why::TargetNewer } else { Why::Size }, Some(d)));
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime + tolerance { Why::TargetNewer } else { Why::Size }, d.size));
         } else if how == Compare::Content {
             to_hash.push((s, d));
         } else if (s.mtime - d.mtime).abs() > tolerance {
-            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime { Why::TargetNewer } else { Why::Time }, Some(d)));
+            items.push(put(s, Action::Overwrite, if d.mtime > s.mtime { Why::TargetNewer } else { Why::Time }, d.size));
         } else {
             same.push(matches(s));
         }
@@ -375,18 +369,18 @@ pub fn compare(
                             if how == Compare::Content || same_time {
                                 same.push(matches(s));
                             } else {
-                                items.push(put(s, Action::Overwrite, Why::Time, Some(d)));
+                                items.push(put(s, Action::Overwrite, Why::Time, d.size));
                             }
                         }
                         // Somebody changed the copy, or it went bad: the source is right either way.
-                        Verdict::TargetDamaged => items.push(put(s, Action::Overwrite, if same_time { Why::TargetDamaged } else { Why::Content }, Some(d))),
-                        Verdict::SourceDamaged => suspects.push(put(s, Action::Overwrite, Why::SourceDamaged, Some(d))),
-                        Verdict::Unclear if same_time => suspects.push(put(s, Action::Overwrite, Why::Unclear, Some(d))),
-                        Verdict::Unclear => items.push(put(s, Action::Overwrite, Why::Content, Some(d))),
+                        Verdict::TargetDamaged => items.push(put(s, Action::Overwrite, if same_time { Why::TargetDamaged } else { Why::Content }, d.size)),
+                        Verdict::SourceDamaged => suspects.push(put(s, Action::Overwrite, Why::SourceDamaged, d.size)),
+                        Verdict::Unclear if same_time => suspects.push(put(s, Action::Overwrite, Why::Unclear, d.size)),
+                        Verdict::Unclear => items.push(put(s, Action::Overwrite, Why::Content, d.size)),
                     }
                 }
                 // An unreadable copy in the target is a reason to replace it.
-                Err(IoFail::Io(_)) => items.push(put(s, Action::Overwrite, Why::Content, Some(d))),
+                Err(IoFail::Io(_)) => items.push(put(s, Action::Overwrite, Why::Content, d.size)),
                 Err(IoFail::Cancelled) => return Err(Error::Cancelled),
             }
             ctl.file_done();
@@ -401,8 +395,6 @@ pub fn compare(
         let conflict = d.rel.ancestors().skip(1).any(|a| replaced_dirs.contains(a));
         items.push(del(d, if conflict { Why::OtherKind } else { Why::NotInSource }));
     }
-
-    find_moves(&mut items, source, target, how, tolerance, sums, ctl)?;
 
     // Readable preview, and parents still come before their content.
     items.sort_by(|a, b| a.rel.cmp(&b.rel));
@@ -428,10 +420,6 @@ pub fn compare(
                 st.delete_files += 1;
                 st.delete_bytes += i.size;
                 freed += i.size as i128;
-            }
-            Action::Move => {
-                st.moved_files += 1;
-                st.moved_bytes += i.size;
             }
             Action::Rename => st.renamed += 1,
             Action::CreateDir => st.new_dirs += 1,
@@ -468,94 +456,4 @@ pub fn compare(
         stats: st,
         items,
     })
-}
-
-/// Turns a new file and a deleted one into a move when they are the same file.
-/// With the same name, size and time say it as well as they do for files that stayed in place.
-/// With another name the content has to agree. Every file is read at most once.
-fn find_moves(items: &mut Vec<Item>, source: &Path, target: &Path, how: Compare, tolerance: i64, sums: &Sums, ctl: &Control) -> Result<(), Error> {
-    let name = |i: &Item| i.rel.file_name().unwrap_or_default().to_os_string();
-    // Deleted files by name, those not read yet, and those already read by content.
-    let (mut named, mut unread, mut read) = (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
-    for (n, i) in items.iter().enumerate() {
-        if i.action == Action::Delete && i.why == Why::NotInSource && i.kind == Kind::File && i.size > 0 {
-            named.insert((name(i), i.size, i.mtime, n));
-            unread.insert((i.size, i.mtime, n));
-        }
-    }
-    let mut pairs: Vec<(usize, usize)> = Vec::new();
-    let mut unsure = Vec::new();
-    for (n, i) in items.iter().enumerate().filter(|(_, i)| i.action == Action::Copy && i.size > 0) {
-        let (from, to) = (i.mtime - tolerance, i.mtime + tolerance);
-        let hits: Vec<_> = named.range((name(i), i.size, from, 0)..=(name(i), i.size, to, usize::MAX)).take(2).cloned().collect();
-        if let ([k], Compare::SizeTime) = (hits.as_slice(), how) {
-            named.remove(k);
-            unread.remove(&(k.1, k.2, k.3));
-            pairs.push((n, k.3));
-        } else {
-            unsure.push(n);
-        }
-    }
-    unsure.retain(|n| {
-        let i = &items[*n];
-        unread.range((i.size, i.mtime - tolerance, 0)..=(i.size, i.mtime + tolerance, usize::MAX)).next().is_some()
-    });
-    if !unsure.is_empty() {
-        ctl.begin(Phase::Compare, unsure.len() as u64, unsure.iter().map(|n| items[*n].size * 2).sum());
-        let mut buf = Buffer::default();
-        let mut hash = |p: PathBuf| match hash_file(&p, &mut buf, ctl, true) {
-            Ok(h) => Ok(Some(h)),
-            // Copying will tell what is wrong with it.
-            Err(IoFail::Io(_)) => Ok(None),
-            Err(IoFail::Cancelled) => Err(Error::Cancelled),
-        };
-        for n in unsure {
-            let i = &items[n];
-            ctl.current(&i.rel);
-            let (from, to) = (i.mtime - tolerance, i.mtime + tolerance);
-            // Files that kept their name first.
-            let mut first: Vec<_> = named.range((name(i), i.size, from, 0)..=(name(i), i.size, to, usize::MAX)).take(50).map(|k| (k.1, k.2, k.3)).collect();
-            first.retain(|k| unread.contains(k));
-            let mut first = first.into_iter();
-            if let Some(a) = hash(source.join(&i.rel))? {
-                let bytes = *a.as_bytes();
-                let found = loop {
-                    let hits = read.range((i.size, bytes, from, 0)..=(i.size, bytes, to, usize::MAX));
-                    let next = first.next();
-                    if next.is_none() {
-                        let hits: Vec<_> = hits.take(50).copied().collect();
-                        let same_name = hits.iter().find(|k: &&(u64, [u8; 32], i64, usize)| items[k.3].rel.file_name() == i.rel.file_name());
-                        if let Some(k) = same_name.or(hits.first()) {
-                            break Some(*k);
-                        }
-                    }
-                    let Some(k) = next.or_else(|| unread.range((i.size, from, 0)..=(i.size, to, usize::MAX)).next().copied()) else { break None };
-                    unread.remove(&k);
-                    if let Some(h) = hash(target.join(&items[k.2].rel))? {
-                        read.insert((k.0, *h.as_bytes(), k.1, k.2));
-                    }
-                };
-                if let Some(k) = found {
-                    read.remove(&k);
-                    named.remove(&(name(&items[k.3]), k.0, k.2, k.3));
-                    pairs.push((n, k.3));
-                    sums.put(&i.rel, i.size, i.mtime, a);
-                }
-            }
-            ctl.file_done();
-        }
-    }
-    let mut drop = HashSet::new();
-    for (new, old) in pairs {
-        let (from, old_mtime) = (items[old].rel.clone(), items[old].mtime);
-        drop.insert(old);
-        let i = &mut items[new];
-        (i.action, i.why, i.from, i.old_size, i.old_mtime) = (Action::Move, Why::New, Some(from), i.size, old_mtime);
-    }
-    let mut n = 0;
-    items.retain(|_| {
-        n += 1;
-        !drop.contains(&(n - 1))
-    });
-    Ok(())
 }

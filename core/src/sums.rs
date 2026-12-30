@@ -95,15 +95,6 @@ impl Sums {
         }
     }
 
-    pub fn moved(&self, from: &Path, to: &Path, size: u64, mtime: i64) {
-        let (Some(from), Some(to)) = (key(from), key(to)) else { return };
-        let mut map = self.0.lock().unwrap();
-        let old = map.remove(&from).filter(|k| k.size == size);
-        if let (Some(old), false) = (old, map.get(&to).is_some_and(|k| k.size == size && (k.mtime - mtime).abs() <= SAME_TIME_MS)) {
-            map.insert(to, Known { mtime, ..old });
-        }
-    }
-
     pub fn keep_only<'a>(&self, files: impl Iterator<Item = &'a Path>) {
         let wanted: HashSet<String> = files.filter_map(key).collect();
         self.0.lock().unwrap().retain(|k, _| wanted.contains(k));
@@ -161,9 +152,7 @@ mod tests {
         // Only the fraction of a second got lost.
         assert_eq!(s.judge(rel, 1, 905, b, a), Verdict::SourceDamaged);
         assert!(s.get(Path::new("y"), 2, 6).is_some_and(|k| k.doubt && k.hash.is_none()));
-        s.moved(rel, Path::new("new"), 1, 7);
-        assert_eq!(s.get(Path::new("new"), 1, 7).unwrap().hash, Some(a));
-        s.keep_only([Path::new("new")].into_iter());
+        s.keep_only([rel].into_iter());
         assert_eq!(s.len(), 1);
     }
 }

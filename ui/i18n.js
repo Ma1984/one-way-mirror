@@ -38,12 +38,12 @@ const en = {
   cancel: "Cancel", compare: "Compare", comparing: "Comparing folders", back: "Back to profile",
   found: { one: "{n} file found", other: "{n} files found" },
   compareNote: "Nothing is written until you confirm the preview.",
-  preview: "Preview of changes", new: "New", moved: "Moved", changed: "Changed", delete: "Delete", unchanged: "Unchanged", search: "Search in changes",
+  preview: "Preview of changes", new: "New", changed: "Changed", delete: "Delete", unchanged: "Unchanged", search: "Search in changes",
   folders: { one: "{n} folder", other: "{n} folders" }, renames: { one: "{n} rename", other: "{n} renames" },
   inSync: "Already identical", inSyncText: "The target matches the source. There is nothing to synchronize.",
   noMatch: "Nothing matches.",
   act_copy: "Copy", act_createDir: "New folder", act_move: "Move", act_overwrite: "Overwrite", act_rename: "Rename", act_delete: "Delete", act_deleteDir: "Delete folder",
-  why_new: "", why_size: "different size", why_time: "older in the target by {by}", why_targetNewer: "newer in the target by {by}!", why_content: "different content", why_nameCase: "letter case", why_targetDamaged: "the copy is damaged", why_sourceDamaged: "the source has changed since it was last read", why_unclear: "unclear which side is right", why_notInSource: "not in source", why_otherKind: "file or folder replaced",
+  why_new: "", why_size: "different size", why_time: "different time", why_targetNewer: "newer in target!", why_content: "different content", why_nameCase: "letter case", why_targetDamaged: "the copy is damaged", why_sourceDamaged: "the source has changed since it was last read", why_unclear: "unclear which side is right", why_notInSource: "not in source", why_otherKind: "file or folder replaced",
   targetNewer: { one: "{n} file is newer in the target than in the source and will be overwritten by the older version.", other: "{n} files are newer in the target than in the source and will be overwritten by the older version." },
   consent: { one: "I understand that {n} file ({size}) will be permanently deleted from the target.", other: "I understand that {n} files ({size}) will be permanently deleted from the target." },
   consentFirst: "This is the first synchronization to this target. Check that it is the right folder.", consentMany: "This is a large part of the target. Check that the source is right.",
@@ -60,13 +60,13 @@ const en = {
   res_diff: { one: "The final check found {n} remaining difference. Compare again to see it.", other: "The final check found {n} remaining differences. Compare again to see them." },
   res_cancelled: "Stopped", res_cancelled_text: "The target is not a complete copy yet. Run it again to finish.",
   res_stopped: "Interrupted",
-  n_copied: "copied", n_moved: "moved", n_overwritten: "overwritten", n_deleted: "deleted", n_verified: "verified", n_bytes: "transferred", n_time: "duration",
+  n_copied: "copied", n_overwritten: "overwritten", n_deleted: "deleted", n_verified: "verified", n_bytes: "transferred", n_time: "duration",
   again: "Compare again", done: "Done", failed: "This did not work",
   p_unreadable: "folder or file cannot be read, its copy was left alone", p_linkSkipped: "links are not copied", p_specialSkipped: "special files are not copied",
   p_caseCollision: "differs from another name only by letter case, the target disk cannot hold both", p_tooBigForDisk: "files over 4 GB do not fit on a FAT32 disk",
   p_folderInTheWay: "the target has a folder with left-out content in its place", p_renameFailed: "cannot be renamed", p_createFolderFailed: "folder cannot be created",
   p_copyFailed: "not copied", p_verifyFailed: "verification failed twice, the copy was thrown away", p_changedWhileCopying: "was changing while being copied, try again later",
-  p_deleteFailed: "cannot be deleted", p_changedSincePreview: "not deleted, it changed since the preview", p_backInSource: "not deleted, it is in the source again",
+  p_deleteFailed: "cannot be deleted", p_keptForSafety: "not deleted, because a file with the same size and time could not be copied", p_changedSincePreview: "not deleted, it changed since the preview", p_backInSource: "not deleted, it is in the source again",
   p_compareFailed: "cannot be compared", p_contentDiffers: "the content differs although size and time match; nothing overwritten yet, compare again and decide", p_targetDamaged: "the copy is damaged, the source is fine; the next synchronization repairs it", p_sourceDamaged: "the source has changed since it was last read although its size and time stayed; it may be damaged",
   r_inUse: "used by another program", r_denied: "access denied", r_notFound: "it disappeared in the meantime", r_diskFull: "the disk is full", r_readOnlyDisk: "the disk is read-only",
   r_fileTooLarge: "the file is too large for this disk", r_notEmpty: "the folder is not empty", r_badName: "the name is not allowed on this disk", r_notReady: "the disk is not ready", r_damaged: "read or write error, the disk may be damaged",
@@ -125,12 +125,12 @@ const cs = {
   cancel: "Zrušit", compare: "Porovnat", comparing: "Porovnávám složky", back: "Zpět na profil",
   found: { one: "nalezen {n} soubor", few: "nalezeny {n} soubory", other: "nalezeno {n} souborů" },
   compareNote: "Dokud nepotvrdíš náhled, nic se nezapíše.",
-  preview: "Náhled změn", new: "Nové", moved: "Přesunuté", changed: "Změněné", delete: "Smazat", unchanged: "Beze změny", search: "Hledat ve změnách",
+  preview: "Náhled změn", new: "Nové", changed: "Změněné", delete: "Smazat", unchanged: "Beze změny", search: "Hledat ve změnách",
   folders: { one: "{n} složka", few: "{n} složky", other: "{n} složek" }, renames: { one: "{n} přejmenování", other: "{n} přejmenování" },
   inSync: "Už je to stejné", inSyncText: "Cíl odpovídá zdroji. Není co synchronizovat.",
   noMatch: "Nic neodpovídá.",
   act_copy: "Kopírovat", act_createDir: "Nová složka", act_move: "Přesunout", act_overwrite: "Přepsat", act_rename: "Přejmenovat", act_delete: "Smazat", act_deleteDir: "Smazat složku",
-  why_new: "", why_size: "jiná velikost", why_time: "v cíli je o {by} starší", why_targetNewer: "v cíli je o {by} novější!", why_content: "jiný obsah", why_nameCase: "velikost písmen", why_targetDamaged: "kopie je poškozená", why_sourceDamaged: "zdroj se od posledního čtení změnil", why_unclear: "není jasné, která strana je správná", why_notInSource: "není ve zdroji", why_otherKind: "záměna souboru a složky",
+  why_new: "", why_size: "jiná velikost", why_time: "jiný čas", why_targetNewer: "v cíli je novější!", why_content: "jiný obsah", why_nameCase: "velikost písmen", why_targetDamaged: "kopie je poškozená", why_sourceDamaged: "zdroj se od posledního čtení změnil", why_unclear: "není jasné, která strana je správná", why_notInSource: "není ve zdroji", why_otherKind: "záměna souboru a složky",
   targetNewer: { one: "{n} soubor je v cíli novější než ve zdroji a přepíše se starší verzí.", few: "{n} soubory jsou v cíli novější než ve zdroji a přepíšou se starší verzí.", other: "{n} souborů je v cíli novějších než ve zdroji a přepíše se starší verzí." },
   consent: { one: "Rozumím, že se z cíle natrvalo smaže {n} soubor ({size}).", few: "Rozumím, že se z cíle natrvalo smažou {n} soubory ({size}).", other: "Rozumím, že se z cíle natrvalo smaže {n} souborů ({size})." },
   consentFirst: "Do tohoto cíle synchronizuješ poprvé. Zkontroluj, že je to správná složka.", consentMany: "Je to velká část cíle. Zkontroluj, že je zdroj správný.",
@@ -147,13 +147,13 @@ const cs = {
   res_diff: { one: "Závěrečná kontrola našla {n} zbývající rozdíl. Zobrazí se po novém porovnání.", few: "Závěrečná kontrola našla {n} zbývající rozdíly. Zobrazí se po novém porovnání.", other: "Závěrečná kontrola našla {n} zbývajících rozdílů. Zobrazí se po novém porovnání." },
   res_cancelled: "Zastaveno", res_cancelled_text: "Cíl zatím není úplná kopie. Dokončíš ji dalším spuštěním.",
   res_stopped: "Přerušeno",
-  n_copied: "zkopírováno", n_moved: "přesunuto", n_overwritten: "přepsáno", n_deleted: "smazáno", n_verified: "ověřeno", n_bytes: "přeneseno", n_time: "doba běhu",
+  n_copied: "zkopírováno", n_overwritten: "přepsáno", n_deleted: "smazáno", n_verified: "ověřeno", n_bytes: "přeneseno", n_time: "doba běhu",
   again: "Porovnat znovu", done: "Hotovo", failed: "Tohle se nepovedlo",
   p_unreadable: "nelze přečíst, kopie v cíli zůstala beze změny", p_linkSkipped: "odkazy se nekopírují", p_specialSkipped: "zvláštní soubory se nekopírují",
   p_caseCollision: "od jiného názvu se liší jen velikostí písmen, na cílovém disku nemohou být oba", p_tooBigForDisk: "soubor nad 4 GB se na disk FAT32 nevejde",
   p_folderInTheWay: "v cíli je na jeho místě složka s vynechaným obsahem", p_renameFailed: "nelze přejmenovat", p_createFolderFailed: "složku nelze vytvořit",
   p_copyFailed: "nezkopírováno", p_verifyFailed: "ověření dvakrát selhalo, kopie se zahodila", p_changedWhileCopying: "během kopírování se měnil, zkus to později znovu",
-  p_deleteFailed: "nelze smazat", p_changedSincePreview: "nesmazáno, od náhledu se změnilo", p_backInSource: "nesmazáno, ve zdroji je to znovu",
+  p_deleteFailed: "nelze smazat", p_keptForSafety: "nesmazáno, protože soubor se stejnou velikostí a časem se nepodařilo zkopírovat", p_changedSincePreview: "nesmazáno, od náhledu se změnilo", p_backInSource: "nesmazáno, ve zdroji je to znovu",
   p_compareFailed: "nelze porovnat", p_contentDiffers: "obsah se liší, i když velikost a čas sedí; zatím nic nepřepsáno, porovnej znovu a rozhodni", p_targetDamaged: "kopie je poškozená, zdroj je v pořádku; další synchronizace ji opraví", p_sourceDamaged: "zdroj se od posledního čtení změnil, i když velikost a čas zůstaly; může být poškozený",
   r_inUse: "používá ho jiný program", r_denied: "přístup odepřen", r_notFound: "mezitím zmizel", r_diskFull: "disk je plný", r_readOnlyDisk: "disk je jen pro čtení",
   r_fileTooLarge: "soubor je pro tento disk příliš velký", r_notEmpty: "složka není prázdná", r_badName: "název není na tomto disku povolený", r_notReady: "disk není připravený", r_damaged: "chyba čtení nebo zápisu, disk může být poškozený",
@@ -209,13 +209,6 @@ export function duration(s) {
   if (h) return `${h} h ${m} min`;
   if (m) return m < 10 ? `${m} min ${s % 60} s` : `${m} min`;
   return `${s} s`;
-}
-
-// How far apart two times are, in the largest fitting unit.
-export function span(ms) {
-  const s = Math.abs(ms) / 1000;
-  const [unit, one] = s < 100 ? ["second", 1] : s < 3600 ? ["minute", 60] : s < 172800 ? ["hour", 3600] : ["day", 86400];
-  return new Intl.NumberFormat(lang, { style: "unit", unit, unitDisplay: "short", maximumFractionDigits: s / one < 10 ? 1 : 0 }).format(s / one);
 }
 
 export function ago(unix) {

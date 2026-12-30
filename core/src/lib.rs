@@ -90,6 +90,8 @@ pub enum Problem {
     DeleteFailed,
     /// Not deleted: the target item is not the one shown in the preview.
     ChangedSincePreview,
+    /// Not deleted, because a file of the same size and time could not be copied.
+    KeptForSafety,
     /// Not deleted: the item has appeared in the source since the preview.
     BackInSource,
     CompareFailed,

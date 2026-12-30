@@ -156,9 +156,6 @@ button.tab:hover { border-color: var(--accent); }
 .tab[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .tab strong { display: block; font-size: 22px; line-height: 1.25; font-weight: 650; font-variant-numeric: tabular-nums; }
 .tab.new strong { color: var(--new); }
-.tabs.five { grid-template-columns: repeat(5, 1fr); }
-.tab.moved strong { color: var(--accent); }
-.act.moved { color: var(--accent); }
 .tab.changed strong { color: var(--changed); }
 .tab.delete strong { color: var(--delete); }
 .tab.zero strong { color: var(--dim); }

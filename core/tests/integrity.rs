@@ -518,7 +518,6 @@ fn damaged_copy_is_repaired_from_the_source() {
 /// Files wander around both trees, change and get damaged; nothing may get lost or mixed up.
 #[test]
 fn random_moves_always_end_as_exact_copy() {
-    let mut moved = 0;
     for seed in 1..=10u64 {
         let mut e = Env::new();
         let mut rng = Rng(seed * 104_729);
@@ -544,8 +543,7 @@ fn random_moves_always_end_as_exact_copy() {
             e.p.verify = if rng.below(2) == 0 { Verify::All } else { Verify::None };
             e.p.compare = if rng.below(3) == 0 { Compare::Content } else { Compare::SizeTime };
             let before = tree(&e.src);
-            let s = e.sync_with(&sums, Options { trust_source: true, delete_first: rng.below(2) == 0, ..ALL });
-            moved += s.moved;
+            e.sync_with(&sums, Options { trust_source: true, delete_first: rng.below(2) == 0, ..ALL });
             // Files swapped between names keep their size and time, so only their content tells them apart.
             if e.p.compare == Compare::SizeTime {
                 e.p.compare = Compare::Content;
@@ -555,5 +553,46 @@ fn random_moves_always_end_as_exact_copy() {
             assert!(content(before) == content(tree(&e.dst)), "seed {seed} round {round}");
         }
     }
-    assert!(moved > 100, "only {moved} moves");
+}
+
+/// The source disk can no longer read a renamed file: its old copy is the last good one.
+#[cfg(unix)]
+#[test]
+fn old_copy_survives_when_the_renamed_file_cannot_be_copied() {
+    use std::os::unix::fs::PermissionsExt;
+    let e = Env::new();
+    put(&e.src, "old name", b"photo", T);
+    put(&e.src, "other", b"something else", T);
+    e.sync();
+    fs::rename(e.src.join("old name"), e.src.join("new name")).unwrap();
+    fs::remove_file(e.src.join("other")).unwrap();
+    fs::set_permissions(e.src.join("new name"), fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read(e.src.join("new name")).is_ok() {
+        return; // the administrator can read everything
+    }
+    let s = run(&e.plan(), &e.p, ALL, &Control::default()).unwrap();
+    assert_eq!(s.issues.iter().map(|i| i.problem).collect::<Vec<_>>(), [Problem::CopyFailed, Problem::KeptForSafety]);
+    assert_eq!(s.deleted, 1);
+    assert_eq!(fs::read(e.dst.join("old name")).unwrap(), b"photo");
+    fs::set_permissions(e.src.join("new name"), fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(e.sync().issues.len(), 0);
+    e.assert_mirror();
+}
+
+/// The same on every system: the file is held open by another program.
+#[cfg(windows)]
+#[test]
+fn old_copy_survives_when_the_renamed_file_is_in_use() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let e = Env::new();
+    put(&e.src, "old name", b"photo", T);
+    e.sync();
+    fs::rename(e.src.join("old name"), e.src.join("new name")).unwrap();
+    let held = fs::OpenOptions::new().read(true).share_mode(0).open(e.src.join("new name")).unwrap();
+    let s = run(&e.plan(), &e.p, ALL, &Control::default()).unwrap();
+    assert_eq!(s.issues.iter().map(|i| i.problem).collect::<Vec<_>>(), [Problem::CopyFailed, Problem::KeptForSafety]);
+    assert_eq!(fs::read(e.dst.join("old name")).unwrap(), b"photo");
+    drop(held);
+    e.sync();
+    e.assert_mirror();
 }

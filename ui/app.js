@@ -1,4 +1,4 @@
-import { t, num, size, duration, span, ago, setLang, getLang, texts } from "./i18n.js";
+import { t, num, size, duration, ago, setLang, getLang, texts } from "./i18n.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -299,7 +299,7 @@ async function renderHistory() {
   const back = h("button.btn", { onclick: () => open(id) }, t("back"));
   const head = (title, ...rest) => h("div.head", {}, h("div", {}, h("h1", {}, title), ...rest));
   const when = (r) => new Date(r.at * 1000).toLocaleString(getLang(), { dateStyle: "medium", timeStyle: "short" });
-  const numbers = (r) => ["copied", "moved", "overwritten", "deleted"].filter((k) => r[k]).map((k) => t("n_" + k) + " " + num(r[k]))
+  const numbers = (r) => ["copied", "overwritten", "deleted"].filter((k) => r[k]).map((k) => t("n_" + k) + " " + num(r[k]))
     .concat(r.issueCount ? t("issuesTitle", { n: r.issueCount }) : []).join(" · ") || t("noChanges");
   const result = (r) => h("span.act" + (r.result === "ok" ? ".new" : ".warn"), {}, t("run_" + r.result));
 
@@ -510,7 +510,8 @@ function issuesBox(issues, count, open) {
       h("li", {}, copy)));
 }
 
-const group = { copy: "new", createDir: "new", move: "moved", overwrite: "changed", rename: "changed", delete: "delete", deleteDir: "delete" };
+// Version 0.2.0 could also move files; its history may still say so.
+const group = { copy: "new", createDir: "new", move: "changed", overwrite: "changed", rename: "changed", delete: "delete", deleteDir: "delete" };
 const PAGE = 200;
 
 function changeRow(i, why) {
@@ -555,7 +556,7 @@ function pager(search, load, row) {
 function renderPreview() {
   const { plan } = state;
   const s = plan.stats;
-  const changes = s.newFiles + s.newDirs + s.movedFiles + s.changedFiles + s.renamed + plan.suspectCount + s.deleteFiles + s.deleteDirs;
+  const changes = s.newFiles + s.newDirs + s.changedFiles + s.renamed + plan.suspectCount + s.deleteFiles + s.deleteDirs;
   const back = h("button.btn", { onclick: () => open(state.id) }, t("back"));
 
   if (!changes) {
@@ -570,7 +571,7 @@ function renderPreview() {
   }
 
   const search = h("input.search", { type: "search", placeholder: t("search"), "aria-label": t("search") });
-  const { list, reload } = pager(search, (offset, limit) => invoke("plan_items", { group: state.tab, search: search.value, offset, limit }), (i) => changeRow(i, t("why_" + i.why, { by: span(i.newer) })));
+  const { list, reload } = pager(search, (offset, limit) => invoke("plan_items", { group: state.tab, search: search.value, offset, limit }), (i) => changeRow(i, t("why_" + i.why)));
 
   const tab = (key, n, detail) => h("button.tab." + key + (n || detail ? "" : ".zero"), {
     "aria-pressed": String(state.tab === key),
@@ -597,9 +598,8 @@ function renderPreview() {
   main.replaceChildren(
     h("div.preview", {},
       h("div.head", {}, h("div", {}, h("h1", {}, t("preview")), h("p.dim", {}, `${plan.source} → ${plan.target}`)), search),
-      h("div.tabs" + (s.movedFiles ? ".five" : ""), {},
+      h("div.tabs", {},
         tab("new", s.newFiles, join(s.newBytes && size(s.newBytes), s.newDirs && t("folders", { n: s.newDirs }))),
-        s.movedFiles > 0 && tab("moved", s.movedFiles, size(s.movedBytes)),
         tab("changed", s.changedFiles, join(s.changedBytes && size(s.changedBytes), s.renamed && t("renames", { n: s.renamed }))),
         tab("delete", s.deleteFiles, join(s.deleteBytes && size(s.deleteBytes), s.deleteDirs && t("folders", { n: s.deleteDirs }))),
         h("div.tab.zero", {}, h("small", {}, t("unchanged")), h("strong", {}, num(s.sameFiles)), h("small"))),
@@ -640,7 +640,7 @@ function renderResult() {
     h("div.scroll", {},
       h("div.verdict." + kind, { role: "status" }, icon(kind === "ok" ? "check" : "alert"), h("div", {}, h("h1", {}, title), h("p.dim", {}, text))),
       h("div.numbers", {},
-        n("copied", num(r.copied)), r.moved > 0 && n("moved", num(r.moved)), n("overwritten", num(r.overwritten)), n("deleted", num(r.deleted)),
+        n("copied", num(r.copied)), n("overwritten", num(r.overwritten)), n("deleted", num(r.deleted)),
         n("verified", num(r.verified)), n("bytes", size(r.bytes)), n("time", duration(r.seconds))),
       issuesBox(r.issues, r.issueCount, true)),
     h("div.foot", {}, h("p", { role: "status" }, state.ejected ? t("ejectedText") : ""), h("div.actions", {},

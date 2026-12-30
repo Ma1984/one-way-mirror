@@ -292,8 +292,6 @@ struct ItemView {
     from: Option<String>,
     size: u64,
     old_size: u64,
-    /// By how many milliseconds the copy in the target is newer.
-    newer: i64,
 }
 
 impl ItemView {
@@ -305,7 +303,6 @@ impl ItemView {
             from: i.from.as_ref().map(|f| f.to_string_lossy().into_owned()),
             size: i.size,
             old_size: i.old_size,
-            newer: i.old_mtime - i.mtime,
         }
     }
 }
@@ -320,7 +317,7 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
-/// One page of the preview. `group` is "all", "new", "moved", "changed" or "delete".
+/// One page of the preview. `group` is "all", "new", "changed" or "delete".
 #[tauri::command(async)]
 fn plan_items(app: State<App>, group: String, search: String, offset: usize, limit: usize) -> Page<ItemView> {
     let Some((_, plan)) = app.plan.lock().unwrap().clone() else { return Page { total: 0, items: vec![] } };
@@ -328,7 +325,6 @@ fn plan_items(app: State<App>, group: String, search: String, offset: usize, lim
     let hits = plan.items.iter().filter(|i| {
         let g = match i.action {
             Action::Copy | Action::CreateDir => "new",
-            Action::Move => "moved",
             Action::Overwrite | Action::Rename => "changed",
             Action::Delete | Action::DeleteDir => "delete",
         };

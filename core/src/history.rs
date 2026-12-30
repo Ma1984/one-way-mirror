@@ -24,7 +24,6 @@ pub struct Record {
     /// "ok", "issues", "incomplete" or "interrupted" when the program ended in the middle.
     pub result: String,
     pub copied: u64,
-    pub moved: u64,
     pub overwritten: u64,
     pub deleted: u64,
     pub verified: u64,
@@ -97,7 +96,7 @@ impl Journal {
             self.line(&Line { action: None, path: i.path.clone(), from: None, size: 0, issue: serde_json::to_value(i).ok() });
         }
         let r = Record {
-            result: result.into(), copied: s.copied, moved: s.moved, overwritten: s.overwritten, deleted: s.deleted, verified: s.verified,
+            result: result.into(), copied: s.copied, overwritten: s.overwritten, deleted: s.deleted, verified: s.verified,
             bytes: s.bytes, seconds: s.seconds, issue_count: s.issues.len(), ..self.record.clone()
         };
         let _ = write(&self.dir.join(format!("{}.json", r.id)), &r);

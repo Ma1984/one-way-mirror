@@ -40,7 +40,6 @@ pub struct Options {
 pub struct Summary {
     pub copied: u64,
     pub overwritten: u64,
-    pub moved: u64,
     pub deleted: u64,
     pub bytes: u64,
     pub verified: u64,
@@ -69,7 +68,8 @@ struct Run<'a> {
     counter: AtomicU64,
     copied: AtomicU64,
     overwritten: AtomicU64,
-    moved: AtomicU64,
+    /// Size and time of files that could not be copied.
+    failed: Mutex<Vec<(u64, i64)>>,
     deleted: AtomicU64,
     bytes: AtomicU64,
     verified: AtomicU64,
@@ -110,7 +110,7 @@ pub fn run_with(plan: &Plan, p: &Profile, opt: Options, sums: &Sums, journal: Op
         counter: AtomicU64::new(0),
         copied: Default::default(),
         overwritten: Default::default(),
-        moved: Default::default(),
+        failed: Default::default(),
         deleted: Default::default(),
         bytes: Default::default(),
         verified: Default::default(),
@@ -121,7 +121,6 @@ pub fn run_with(plan: &Plan, p: &Profile, opt: Options, sums: &Sums, journal: Op
     let mut s = Summary {
         copied: r.copied.load(Relaxed),
         overwritten: r.overwritten.load(Relaxed),
-        moved: r.moved.load(Relaxed),
         deleted: r.deleted.load(Relaxed),
         bytes: r.bytes.load(Relaxed),
         verified: r.verified.load(Relaxed),
@@ -172,8 +171,7 @@ impl Run<'_> {
         self.delete(of(&|i| is_delete(i) && i.why == Why::OtherKind))?;
         let extra = of(&|i| is_delete(i) && i.why != Why::OtherKind);
         if opt.delete_first {
-            // Folders wait: files that are only moved may still be inside.
-            self.delete(extra.iter().copied().filter(|i| i.action == Action::Delete).collect())?;
+            self.delete(extra.clone())?;
         }
 
         let mut dirs = of(&|i| i.action == Action::CreateDir);
@@ -190,32 +188,7 @@ impl Run<'_> {
             }
         }
 
-        // A move that is no longer possible becomes a copy and a deletion.
-        let mut instead = Vec::new();
-        for i in of(&|i| i.action == Action::Move) {
-            ctl.checkpoint()?;
-            ctl.current(&i.rel);
-            match self.move_one(i) {
-                Ok(()) => {
-                    self.moved.fetch_add(1, Relaxed);
-                    let from = i.from.as_deref().unwrap_or(&i.rel);
-                    self.sums.moved(from, &i.rel, i.size, i.mtime);
-                    self.log(i.action, &i.rel, Some(from), i.size);
-                }
-                Err(e) => {
-                    self.fatal(&e)?;
-                    instead.push(i);
-                }
-            }
-        }
-        let copies: Vec<Item> = instead.iter().map(|i| Item { action: Action::Copy, from: None, ..(*i).clone() }).collect();
-        let leftovers: Vec<Item> = instead
-            .iter()
-            .map(|i| Item { action: Action::Delete, why: Why::NotInSource, rel: i.from.clone().unwrap_or_default(), from: None, mtime: i.old_mtime, ..(*i).clone() })
-            .collect();
-
         let mut files = of(&|i| matches!(i.action, Action::Copy | Action::Overwrite));
-        files.extend(&copies);
         if opt.trust_source {
             files.extend(&plan.suspects);
         } else {
@@ -229,9 +202,9 @@ impl Run<'_> {
         self.parallel(&small, plan.workers.0, |i, b| self.copy(i, b))?;
         self.parallel(&large, plan.workers.1, |i, b| self.copy(i, b))?;
 
-        let mut extra: Vec<&Item> = extra.into_iter().filter(|i| !opt.delete_first || i.action == Action::DeleteDir).collect();
-        extra.extend(&leftovers);
-        self.delete(extra)?;
+        if !opt.delete_first {
+            self.delete(extra)?;
+        }
         for i in dirs.iter().rev() {
             let _ = filetime::set_file_mtime(plan.target.join(&i.rel), FileTime::from_unix_time(i.mtime.div_euclid(1000), i.mtime.rem_euclid(1000) as u32 * 1_000_000));
         }
@@ -239,9 +212,6 @@ impl Run<'_> {
         if p.verify == Verify::All {
             // When comparing by content these files have already been read in full.
             let same: Vec<_> = if p.compare == Compare::Content { vec![] } else { plan.same.iter().collect() };
-            // Moved files were not read back by copying.
-            let moved: Vec<_> = of(&|i| i.action == Action::Move).into_iter().filter(|i| !instead.iter().any(|x| x.rel == i.rel)).map(|i| Match { rel: i.rel.clone(), size: i.size, mtime: i.mtime }).collect();
-            let same: Vec<&Match> = same.into_iter().chain(&moved).collect();
             ctl.begin(Phase::Verify, same.len() as u64, same.iter().map(|s| s.size * 2).sum());
             self.parallel(&same, plan.workers.1, |m, b| self.check_same(m, b))?;
             if p.compare == Compare::Content {
@@ -307,18 +277,6 @@ impl Run<'_> {
         stop.into_inner().unwrap().map_or(Ok(()), Err)
     }
 
-    /// Checks again that both sides are as in the preview; nothing may stand in the new place.
-    fn move_one(&self, i: &Item) -> io::Result<()> {
-        let from = i.from.as_ref().ok_or(ErrorKind::InvalidInput)?;
-        let (old, new) = (self.plan.target.join(from), self.plan.target.join(&i.rel));
-        let as_before = |p: &Path, time| fs::symlink_metadata(p).map(|m| kind_of(&m) == Kind::File && m.len() == i.size && mtime_ms(&m) == time);
-        let gone = |p: &Path| matches!(fs::symlink_metadata(p), Err(e) if matches!(e.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory));
-        if !as_before(&old, i.old_mtime)? || !as_before(&self.plan.source.join(&i.rel), i.mtime)? || !gone(&self.plan.source.join(from)) || !gone(&new) {
-            return Err(ErrorKind::InvalidData.into());
-        }
-        fs::rename(&old, &new)
-    }
-
     fn copy(&self, i: &Item, buf: &mut Buffer) -> Result<(), Error> {
         self.ctl.checkpoint()?;
         self.ctl.current(&i.rel);
@@ -332,6 +290,9 @@ impl Run<'_> {
             let res = self.copy_once(&self.plan.source.join(&i.rel), &tmp, &dst, guard, buf);
             if !matches!(res, Ok(Outcome::Done(..))) {
                 let _ = fs::remove_file(&tmp);
+            }
+            if !matches!(res, Ok(Outcome::Done(..))) {
+                self.failed.lock().unwrap().push((i.size, i.mtime));
             }
             match res {
                 Ok(Outcome::Done(n, mtime, hash)) => {
@@ -429,6 +390,13 @@ impl Run<'_> {
         for i in items {
             self.ctl.checkpoint()?;
             self.ctl.current(&i.rel);
+            // A renamed file is copied first. If that failed, its old copy may be the last good one.
+            let same = |(size, mtime): &(u64, i64)| *size == i.size && (mtime - i.mtime).abs() <= SAME_TIME_MS;
+            if i.kind == Kind::File && self.failed.lock().unwrap().iter().any(same) {
+                self.issue(Issue { side: Side::Target, ..Issue::new(&i.rel, Problem::KeptForSafety) });
+                self.ctl.file_done();
+                continue;
+            }
             match self.delete_one(i) {
                 Ok(()) => {
                     self.log(i.action, &i.rel, None, i.size);

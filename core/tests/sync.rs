@@ -209,11 +209,11 @@ fn rounded_times_are_not_a_change() {
     assert_eq!((plan.items.len(), plan.stats.same_files, plan.mass_overwrite), (0, 12, false));
     e.p.compare = Compare::Content;
     assert!(e.plan().items.is_empty());
-    // Anything beyond that is a change, and the preview knows how big.
+    // Anything beyond that is a change.
     e.p.compare = Compare::SizeTime;
     put(&e.dst, "later0", b"photo", T + 3);
     let plan = e.plan();
-    assert_eq!((plan.items.len(), plan.items[0].why, plan.items[0].old_mtime - plan.items[0].mtime), (1, Why::TargetNewer, 3000));
+    assert_eq!((plan.items.len(), plan.items[0].why), (1, Why::TargetNewer));
 }
 
 #[test]
@@ -326,7 +326,7 @@ mod unix {
         let e = Env::new();
         put(&e.src, "a", b"1", T);
         put(&e.dst, "A", b"1", T);
-        assert_eq!(e.plan().items.iter().filter(|i| i.action == Action::Move).count(), 1);
+        assert_eq!(e.plan().items.iter().filter(|i| i.action == Action::Delete).count(), 1);
         e.sync();
         e.assert_mirror();
     }
